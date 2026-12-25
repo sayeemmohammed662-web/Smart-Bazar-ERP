@@ -70,9 +70,10 @@ export function seedState() {
     mkSale(-6, customers[0], [[16, 1], [18, 2], [13, 2]], "নগদ"),
   ];
   const purchases = [
-    { id: id("pur"), date: d(-2), supplierId: suppliers[0].id, supplier: suppliers[0].name, items: [{ pid: P(0).id, name: P(0).name, qty: 30, cost: 340 }, { pid: P(3).id, name: P(3).name, qty: 20, cost: 820 }], total: 26600, paid: 15000, due: 11600 },
-    { id: id("pur"), date: d(-4), supplierId: suppliers[1].id, supplier: suppliers[1].name, items: [{ pid: P(11).id, name: P(11).name, qty: 24, cost: 195 }, { pid: P(13).id, name: P(13).name, qty: 50, cost: 68 }], total: 8080, paid: 8080, due: 0 },
-    { id: id("pur"), date: d(-1), supplierId: suppliers[2].id, supplier: suppliers[2].name, items: [{ pid: P(8).id, name: P(8).name, qty: 40, cost: 132 }, { pid: P(9).id, name: P(9).name, qty: 30, cost: 82 }], total: 7740, paid: 7740, due: 0 },
+    { id: id("pur"), no: "PUR-1001", date: d(-2), supplierId: suppliers[0].id, supplier: suppliers[0].name, items: [{ pid: P(0).id, name: P(0).name, unit: P(0).unit, qty: 30, cost: 340, total: 10200 }, { pid: P(3).id, name: P(3).name, unit: P(3).unit, qty: 20, cost: 820, total: 16400 }], total: 26600, paid: 15000, due: 11600, prevDue: 6900, dueAfter: 18500 },
+    { id: id("pur"), no: "PUR-1002", date: d(-4), supplierId: suppliers[1].id, supplier: suppliers[1].name, items: [{ pid: P(11).id, name: P(11).name, unit: P(11).unit, qty: 24, cost: 195, total: 4680 }, { pid: P(13).id, name: P(13).name, unit: P(13).unit, qty: 50, cost: 68, total: 3400 }], total: 8080, paid: 8080, due: 0, prevDue: 7200, dueAfter: 7200 },
+    { id: id("pur"), no: "PUR-1003", date: d(-1), supplierId: suppliers[2].id, supplier: suppliers[2].name, items: [{ pid: P(8).id, name: P(8).name, unit: P(8).unit, qty: 40, cost: 132, total: 5280 }, { pid: P(9).id, name: P(9).name, unit: P(9).unit, qty: 30, cost: 82, total: 2460 }], total: 7740, paid: 7740, due: 0, prevDue: 0, dueAfter: 0 },
+    { id: id("pur"), no: "PUR-1004", date: d(-3), supplierId: suppliers[3].id, supplier: suppliers[3].name, items: [{ pid: P(16).id, name: P(16).name, unit: P(16).unit, qty: 20, cost: 215, total: 4300 }], total: 4300, paid: 0, due: 4300, prevDue: 0, dueAfter: 4300 },
   ];
   const expenses = [
     { id: id("x"), date: d(0), cat: "পরিবহন", note: "পণ্য আনার ভ্যান ভাড়া", amount: 650 },
@@ -87,8 +88,42 @@ export function seedState() {
     { id: id("pay"), date: d(-1), type: "কাস্টমার বাকি আদায়", party: customers[0].name, amount: 500, note: "আংশিক পরিশোধ" },
     { id: id("pay"), date: d(-2), type: "সাপ্লায়ার পরিশোধ", party: suppliers[0].name, amount: 10000, note: "ব্যাংক ট্রান্সফার" },
   ];
+  const quotations = [
+    { id: id("quo"), no: "QUO-1001", date: d(-1), validTill: d(14), customerId: customers[4].id, customer: customers[4].name, phone: customers[4].phone, address: customers[4].address, items: [{ pid: P(0).id, name: P(0).name, unit: P(0).unit, qty: 20, price: 375, cost: P(0).cost }, { pid: P(3).id, name: P(3).name, unit: P(3).unit, qty: 10, price: 875, cost: P(3).cost }, { pid: P(8).id, name: P(8).name, unit: P(8).unit, qty: 30, price: 145, cost: P(8).cost }], discount: 500, vat: 0, total: 20 * 375 + 10 * 875 + 30 * 145 - 500, status: "পাঠানো", note: "হোটেলের মাসিক বাজারের কোটেশন" },
+    { id: id("quo"), no: "QUO-1002", date: d(0), validTill: d(7), customerId: "", customer: "মাদরাসা ক্যান্টিন", phone: "01799000001", address: "হাটহাজারী", items: [{ pid: P(1).id, name: P(1).name, unit: P(1).unit, qty: 50, price: 82, cost: P(1).cost }, { pid: P(21).id, name: P(21).name, unit: P(21).unit, qty: 40, price: 48, cost: P(21).cost }], discount: 0, vat: 0, total: 50 * 82 + 40 * 48, status: "খসড়া", note: "" },
+  ];
+  const accounts = [
+    { id: id("acc"), name: "নগদ ক্যাশ", type: "নগদ", opening: 25000 },
+    { id: id("acc"), name: "বিকাশ", type: "মোবাইল ব্যাংকিং", opening: 8500 },
+    { id: id("acc"), name: "ব্যাংক অ্যাকাউন্ট", type: "ব্যাংক", opening: 120000 },
+  ];
+  const cashEntries = [
+    { id: id("cash"), date: d(0), accountId: accounts[0].id, kind: "জমা", cat: "বিক্রি", party: "দোকান বিক্রি", amount: 12450, note: "আজকের নগদ বিক্রি" },
+    { id: id("cash"), date: d(-1), accountId: accounts[1].id, kind: "জমা", cat: "বিক্রি", party: "বিকাশ বিক্রি", amount: 3200, note: "" },
+    { id: id("cash"), date: d(-1), accountId: accounts[0].id, kind: "খরচ", cat: "পরিবহন", party: "ভ্যান ভাড়া", amount: 650, note: "" },
+    { id: id("cash"), date: d(-2), accountId: accounts[2].id, kind: "খরচ", cat: "সাপ্লায়ার পরিশোধ", party: suppliers[0].name, amount: 10000, note: "ব্যাংক ট্রান্সফার" },
+  ];
+  const returns = [
+    { id: id("ret"), no: "RET-1001", date: d(-2), type: "বিক্রি ফেরত", party: customers[1].name, customerId: customers[1].id, supplierId: "", items: [{ pid: P(14).id, name: P(14).name, unit: P(14).unit, qty: 1, price: 90 }], total: 90, refund: 90, reason: "প্যাকেট ছেঁড়া ছিল" },
+  ];
+  const stockMoves = [
+    { id: id("stk"), date: d(-1), pid: P(0).id, name: P(0).name, qty: 30, kind: "পারচেস", note: "ঢাকা হোলসেল ট্রেডার্স" },
+    { id: id("stk"), date: d(0), pid: P(0).id, name: P(0).name, qty: -1, kind: "বিক্রি", note: "POS বিল" },
+    { id: id("stk"), date: d(-2), pid: P(14).id, name: P(14).name, qty: 1, kind: "বিক্রি ফেরত", note: "প্যাকেট ছেঁড়া" },
+  ];
   return {
-    settings: { shop: "স্মার্ট বাজার", tagline: "সুপার মার্কেট", address: "মেখল বাজার, হাটহাজারী, চট্টগ্রাম", phone: "01700-000000", currency: "৳", vat: 0, footer: "ধন্যবাদ! আবার আসবেন।" },
+    settings: {
+      shop: "স্মার্ট বাজার", tagline: "সুপার মার্কেট", address: "মেখল বাজার, হাটহাজারী, চট্টগ্রাম",
+      phone: "01700-000000", email: "", website: "", license: "", currency: "৳", vat: 0,
+      footer: "ধন্যবাদ! আবার আসবেন।", theme: "green", logo: "🛒",
+      paymentInfo: "বিকাশ/নগদ: 01700-000000", terms: "বিক্রিত পণ্য ৭ দিনের মধ্যে ফেরতযোগ্য (রসিদসহ)।",
+      quoteTerms: "কোটেশনের দাম মেয়াদ পর্যন্ত প্রযোজ্য। ডেলিভারি চার্জ আলাদা হতে পারে।",
+      defaultLow: 10, pointsRate: 100,
+      categories: "চাল-ডাল, তেল-ঘি, মুদি, ডিম-দুধ, মাংস-মাছ, সবজি-ফল, পানীয়, স্ন্যাকস, প্রসাধনী, পরিষ্কার, অন্যান্য",
+      units: "পিস, কেজি, গ্রাম, লিটার, প্যাকেট, বোতল, ডজন, বক্স, জার",
+      expCats: "দোকান ভাড়া, বিদ্যুৎ বিল, পরিবহন, প্যাকেজিং, ইন্টারনেট, মেরামত, বিজ্ঞাপন, অন্যান্য",
+    },
     products, suppliers, customers, employees, sales, purchases, expenses, salaryPayments, payments,
+    quotations, accounts, cashEntries, returns, stockMoves,
   };
 }

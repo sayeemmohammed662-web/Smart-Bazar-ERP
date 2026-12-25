@@ -61,6 +61,99 @@ tr:hover td{background:#f7fbf7}.num{text-align:right;white-space:nowrap}th.num{t
 .muted{color:#6b8574;font-size:13.5px}.empty{padding:26px;text-align:center;color:#6b8574}
 .icon-btn{background:none;border:0;font-size:17px;padding:4px 6px;border-radius:8px}.icon-btn:hover{background:#eaf5ec}
 .invoice{background:#fff;color:#111;padding:22px;border:1.5px dashed #9db8a4;border-radius:12px;font-size:14.5px}
-@media print{body>*{display:none!important}#print-area{display:block!important;position:absolute;inset:0}}
+/* প্রিন্টের নিয়ম নিচে A4 অংশে */
 #print-area{display:none}
 .toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:#052e16;color:#fff;padding:13px 24px;border-radius:999px;font-weight:700;z-index:90;box-shadow:0 10px 30px #0005}
+
+/* POS অটো আইটেম সাজেশন */
+.sug-wrap{position:relative}
+.sug-list{position:absolute;left:0;right:0;top:calc(100% + 6px);background:#fff;border:1.5px solid #b9d8c0;border-radius:14px;box-shadow:0 18px 44px #052e1633;z-index:55;overflow:hidden;max-height:420px;overflow-y:auto}
+.sug-item{display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;text-align:left;background:#fff;border:0;border-top:1px solid #edf3ed;padding:11px 14px;font-size:15px}
+.sug-item:first-child{border-top:0}
+.sug-item.on{background:#e7f6ea}
+.sug-name{font-weight:700;color:#14261a}.sug-name small{display:block;font-weight:500;color:#6b8574;font-size:12.5px;margin-top:2px}
+.sug-meta{text-align:right;flex:none}.sug-meta b{color:#0b6e3f;font-size:16px}.sug-meta small{display:block;color:#55705d;font-size:12.5px;margin-top:2px}
+.sug-meta small.sug-low{color:#d97706;font-weight:700}
+.sug-empty{padding:16px;text-align:center;color:#6b8574}
+/* কাস্টমারের আগের বাকি (POS) */
+.prev-due{display:flex;flex-wrap:wrap;gap:6px 18px;background:#fffbeb;border:1.5px solid #fcd34d;color:#92400e;border-radius:11px;padding:10px 12px;margin-top:9px;font-size:14px}
+/* A4 প্রফেশনাল ইনভয়েস */
+.inv-scroll{overflow-x:auto}
+.invoice.a4{min-width:640px;padding:0;border:1.5px solid #b9d8c0;border-radius:14px;overflow:hidden;font-size:15px}
+.inv-head{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;background:linear-gradient(120deg,#052e16,#0b6e3f 60%,#16a34a);color:#fff;padding:20px 24px}
+.inv-shop{font-size:30px;font-weight:800;line-height:1.15}
+.inv-sub{opacity:.92;font-size:14px;margin-top:2px}
+.inv-badge{text-align:center;background:#facc15;color:#052e16;border-radius:12px;padding:10px 20px;font-weight:800;letter-spacing:1px;flex:none}
+.inv-badge .inv-title{font-size:24px;line-height:1.1}
+.inv-meta{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap;padding:16px 24px 6px}
+.inv-label{font-size:12.5px;font-weight:800;color:#55705d;text-transform:uppercase;letter-spacing:.4px}
+.inv-cust-name{font-size:19px;font-weight:800;color:#0b5130;margin:2px 0}
+.inv-no{text-align:right;font-size:15px}.inv-no span{color:#55705d}
+.inv-table{margin:12px 0 0}
+.inv-table th{background:#0b6e3f;color:#fff;padding:11px 14px;font-size:14.5px}
+.inv-table td{padding:10px 14px;border-top:1px solid #e3efe4}
+.inv-table tbody tr:nth-child(even) td{background:#f4faf5}
+.inv-bottom{display:flex;justify-content:space-between;gap:22px;flex-wrap:wrap;padding:14px 24px 4px}
+.inv-words{flex:1;min-width:240px}
+.inv-barcode{margin-top:14px}
+.inv-totals{width:320px;max-width:100%}
+.inv-totals .total-line{padding:6px 0}
+.inv-prev{color:#92400e;font-weight:700;border-top:1px dashed #d8c58a;margin-top:4px;padding-top:10px}
+.inv-due-total{color:#b91c1c;font-weight:800;font-size:18px;border-top:2px solid #b91c1c;margin-top:4px;padding-top:10px}
+.inv-sign{display:flex;justify-content:space-between;gap:40px;padding:44px 24px 8px;text-align:center;color:#3c5a45;font-size:14px}
+.inv-sign-line{border-top:1.5px solid #55705d;width:190px;margin-bottom:7px}
+.inv-footer{text-align:center;padding:10px 24px 20px;color:#0b5130;font-weight:700}
+/* প্রিন্ট: শুধু ইনভয়েস/লেবেল, A4 */
+@page{size:A4;margin:11mm}
+@media print{
+  body *{visibility:hidden!important}
+  #print-area,#print-area *{visibility:visible!important}
+  #print-area{display:block!important;position:absolute;left:0;top:0;width:100%}
+  .invoice.a4{min-width:0;border:1px solid #999;border-radius:0}
+  .inv-head,.inv-table th,.inv-badge{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .toast{display:none!important}
+}
+/* পারচেস ও সাপ্লায়ার */
+.pur-card{border:1.5px solid #dcecdf;border-radius:14px;padding:14px;margin-bottom:14px;background:#fcfefc}
+.pur-head{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
+.pur-head b{font-size:16.5px;color:#0b5130}
+.pur-head-money{display:flex;gap:16px;flex-wrap:wrap;font-size:14.5px;color:#3c5a45}
+.pur-foot{display:flex;gap:8px 22px;flex-wrap:wrap;margin-top:10px;font-size:14.5px;color:#3c5a45}
+.pur-row-head{display:flex;gap:10px;font-size:13px;font-weight:700;color:#3c5a45;margin-bottom:6px}
+.pur-row-head>*{flex:1;min-width:140px}.pur-row-head>.fix{flex:none;min-width:34px}
+.pur-line-total{font-weight:800;color:#0b6e3f;font-size:16px;padding-bottom:9px}
+.pur-line-total small{display:block;font-weight:500;color:#6b8574;font-size:12px}
+
+/* থিম (ব্যাকগ্রাউন্ড ও রং বদল) */
+.app{--pri:#0b6e3f;--pri2:#16a34a;--dark:#052e16;--bg:#eef4ee;--soft:#e7f4e9;--accent:#f59e0b;background:var(--bg);min-height:100vh;color:#14261a}
+.app.theme-blue{--pri:#1d4ed8;--pri2:#2563eb;--dark:#172554;--bg:#eaf0fe;--soft:#dbeafe;--accent:#f59e0b}
+.app.theme-purple{--pri:#7c3aed;--pri2:#8b5cf6;--dark:#2e1065;--bg:#f1eafd;--soft:#ede9fe;--accent:#ec4899}
+.app.theme-orange{--pri:#c2410c;--pri2:#ea580c;--dark:#431407;--bg:#fff3e8;--soft:#ffedd5;--accent:#16a34a}
+.app.theme-rose{--pri:#be123c;--pri2:#e11d48;--dark:#4c0519;--bg:#fff0f3;--soft:#ffe4e6;--accent:#f59e0b}
+.app.theme-teal{--pri:#0f766e;--pri2:#14b8a6;--dark:#042f2e;--bg:#e6f7f5;--soft:#ccfbf1;--accent:#f59e0b}
+.app.theme-dark{--pri:#22c55e;--pri2:#16a34a;--dark:#030712;--bg:#111827;--soft:#1f2937;--accent:#facc15;color:#f3f4f6}
+.app .top{background:linear-gradient(120deg,var(--dark),var(--pri) 55%,var(--pri2))}
+.app .btn{background:var(--pri2)} .app .btn:hover{filter:brightness(.92)}
+.app .btn.gold{background:var(--accent);color:#1f2937}
+.app .btn.light{background:var(--soft);color:var(--pri)}
+.app .tab.on{background:var(--pri);border-color:var(--pri)}
+.app .card h3,.app .kpi .n,.app .prod .pp,.app .total-line.grand,.app .pur-head b,.app .pur-line-total,.app .inv-cust-name,.app .inv-footer{color:var(--pri)}
+.app .kpi.warn .n{color:#d97706}.app .kpi.bad .n{color:#dc2626}.app .kpi.blue .n{color:#2563eb}
+.app th{background:var(--soft);color:var(--pri)}
+.app .bar-fill{background:linear-gradient(90deg,var(--pri2),var(--accent))}
+.app .inv-head{background:linear-gradient(120deg,var(--dark),var(--pri) 60%,var(--pri2))}
+.app .inv-table th{background:var(--pri);color:#fff}
+.app input:focus,.app select:focus,.app textarea:focus{outline-color:var(--pri2);border-color:var(--pri2)}
+.app .prod:hover{border-color:var(--pri2)}
+.app.theme-dark .card,.app.theme-dark .tab,.app.theme-dark .modal,.app.theme-dark .prod{background:#1f2937;border-color:#374151;color:#f3f4f6}
+.app.theme-dark input,.app.theme-dark select,.app.theme-dark textarea{background:#111827;border-color:#4b5563;color:#f9fafb}
+.app.theme-dark td{border-top-color:#374151}.app.theme-dark tr:hover td{background:#273449}
+.app.theme-dark .muted,.app.theme-dark .kpi .t,.app.theme-dark label{color:#9ca3af}
+.app.theme-dark .tab{color:#d1d5db}.app.theme-dark .tab.on{background:var(--pri);color:#052e16}
+.app.theme-dark .invoice{color:#111}
+.theme-swatches{display:flex;gap:10px;flex-wrap:wrap}
+.theme-swatch{border:3px solid transparent;border-radius:14px;padding:10px 14px;color:#fff;font-weight:800;min-width:104px;text-align:left}
+.theme-swatch.on{border-color:#111;box-shadow:0 0 0 2px #fff inset}
+.quick-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:14px}
+.quick-actions button{border:0;border-radius:16px;padding:18px 12px;font-size:16px;font-weight:800;color:#fff;background:linear-gradient(130deg,var(--pri),var(--pri2));box-shadow:0 6px 16px #0002}
+.quick-actions button span{display:block;font-size:26px;margin-bottom:5px}
