@@ -21,6 +21,26 @@ const splitList = (s, fallback) => {
   const list = String(s || "").split(",").map((x) => x.trim()).filter(Boolean);
   return list.length ? list : fallback;
 };
+// কাউন্টার POS সহায়ক: ওজন পণ্য, অফার দাম, পরিমাণের ফরম্যাট, EAN-13 বারকোড
+const roundQty = (v) => Math.round((Number(v) || 0) * 1000) / 1000;
+const fmtQty = (v) => bn(String(roundQty(v)));
+const isWeighed = (p) => !!(p && p.weighed);
+const effPrice = (p) => { const o = Number(p && p.offerPrice) || 0; const pr = Number(p && p.price) || 0; return o > 0 && o < pr ? o : pr; };
+const CAT_ICONS = { "সব": "🛒", "⭐ বেশি বিক্রি": "⭐", "🏷️ অফার": "🏷️", "⚖️ ওজন পণ্য": "⚖️", "চাল-ডাল": "🍚", "তেল-ঘি": "🫒", "মুদি": "🧺", "ডিম-দুধ": "🥛", "মাংস-মাছ": "🥩", "সবজি-ফল": "🥬", "পানীয়": "🥤", "স্ন্যাকস": "🍪", "প্রসাধনী": "🧴", "পরিষ্কার": "🧹", "অন্যান্য": "📦" };
+const catIcon = (c) => CAT_ICONS[c] || "📦";
+const ean13Check = (base12) => { let sum = 0; for (let i = 0; i < 12; i++) sum += Number(base12[i]) * (i % 2 ? 3 : 1); return String((10 - (sum % 10)) % 10); };
+const validEan13 = (code) => /^\d{13}$/.test(String(code || "")) && ean13Check(String(code).slice(0, 12)) === String(code)[12];
+const genBarcode = (products, prefix) => {
+  const used = new Set((products || []).map((x) => String(x.barcode)));
+  let pre = String(prefix || "880").replace(/\D/g, "").slice(0, 6) || "880";
+  for (let t = 0; t < 200; t++) {
+    let base = pre;
+    while (base.length < 12) base += Math.floor(Math.random() * 10);
+    const code = base.slice(0, 12) + ean13Check(base.slice(0, 12));
+    if (!used.has(code)) return code;
+  }
+  return pre + Date.now().toString().slice(-9);
+};
 // পুরনো ডাটায় নতুন ফিচারের ঘর না থাকলে ডিফল্ট বসে যায়
 function normalize(d) {
   if (!d || typeof d !== "object") return d;
@@ -28,6 +48,7 @@ function normalize(d) {
     shop: "স্মার্ট বাজার", tagline: "সুপার মার্কেট", address: "", phone: "", email: "", website: "",
     license: "", currency: "৳", vat: 0, footer: "ধন্যবাদ! আবার আসবেন।", theme: "green", logo: "🛒", logoImage: "",
     paymentInfo: "", terms: "", quoteTerms: "", defaultLow: 10, pointsRate: 100,
+    counterNo: 1, cashierName: "", barcodePrefix: "880",
     categories: CATS.join(", "), units: "পিস, কেজি, গ্রাম, লিটার, প্যাকেট, বোতল, ডজন, বক্স, জার",
     expCats: EXP_CATS.join(", "), ...(d.settings || {}),
   };
@@ -35,7 +56,7 @@ function normalize(d) {
     "salaryPayments", "payments", "quotations", "accounts", "cashEntries", "returns", "stockMoves",
     "orders", "cheques",
   ].forEach((k) => { if (!Array.isArray(d[k])) d[k] = []; });
-  d.products.forEach((x) => { x.online = x.online !== false; x.mrp = x.mrp ?? x.price; x.wholesale = x.wholesale ?? x.price; x.hsn = x.hsn || ""; x.brand = x.brand || ""; x.taxRate = x.taxRate ?? ""; x.extra = x.extra || {}; });
+  d.products.forEach((x) => { x.online = x.online !== false; x.mrp = x.mrp ?? x.price; x.wholesale = x.wholesale ?? x.price; x.hsn = x.hsn || ""; x.brand = x.brand || ""; x.taxRate = x.taxRate ?? ""; x.extra = x.extra || {}; x.barcode = String(x.barcode || ""); x.plu = x.plu || ""; x.offerPrice = x.offerPrice ?? ""; x.offerText = x.offerText || ""; x.buyQty = x.buyQty ?? ""; x.freeQty = x.freeQty ?? ""; x.favourite = !!x.favourite; if (x.weighed === undefined) x.weighed = (x.cat === "সবজি-ফল" || x.cat === "মাংস-মাছ") && (x.unit === "কেজি" || x.unit === "গ্রাম"); });
   [...d.customers, ...d.suppliers].forEach((x) => { x.trn = x.trn || ""; x.group = x.group || ""; x.shippingAddress = x.shippingAddress || ""; x.email = x.email || ""; x.extra = x.extra || {}; });
   if (!d.accounts.length) d.accounts = [
     { id: "acc-cash", name: "নগদ ক্যাশ", type: "নগদ", opening: 0 },
@@ -395,11 +416,11 @@ function Dashboard({ data, cur, go }) {
 function POS({ data, cur, update, toast }) {
   const [q, setQ] = useState("");
   const [cat, setCat] = useState("সব");
-  const [cart, setCart] = useState([]); // {pid, qty}
+  const [cart, setCart] = useState([]);
   const [customerId, setCustomerId] = useState("");
   const [discount, setDiscount] = useState(0);
   const [pay, setPay] = useState("নগদ");
-  const [payType, setPayType] = useState("ক্যাশ"); // ক্যাশ = পুরো টাকা এখনই, ক্রেডিট = বাকি থাকবে
+  const [payType, setPayType] = useState("ক্যাশ");
   const [paid, setPaid] = useState("");
   const [invDate, setInvDate] = useState(today());
   const [guest, setGuest] = useState({ name: "", phone: "", address: "" });
@@ -407,74 +428,156 @@ function POS({ data, cur, update, toast }) {
   const [showSug, setShowSug] = useState(false);
   const [hi, setHi] = useState(0);
   const [customItem, setCustomItem] = useState(null);
+  const [weightItem, setWeightItem] = useState(null); // {p, grams}
+  const [held, setHeld] = useState([]);
+  const [lastScan, setLastScan] = useState("");
+  const [counterMode, setCounterMode] = useState(true);
+  const [custDisplay, setCustDisplay] = useState(false);
+  const [clock, setClock] = useState("");
   const scanRef = useRef(null);
+  const checkoutRef = useRef(null);
+  const scanBuf = useRef({ text: "", at: 0 });
 
-  const cats = ["সব", ...new Set(data.products.map((p) => p.cat))];
-  const list = data.products.filter((p) =>
-    (cat === "সব" || p.cat === cat) &&
-    (p.name.includes(q) || p.barcode.includes(q)));
-  // টাইপ করলেই অটো আইটেম সাজেশন: নাম, বারকোড বা শ্রেণি মিললেই আসে
+  useEffect(() => {
+    const tick = () => setClock(new Date().toLocaleTimeString("bn-BD", { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+    tick(); const t = setInterval(tick, 1000); return () => clearInterval(t);
+  }, []);
+  const beep = (ok = true) => {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+      const ctx = new AC(); const o = ctx.createOscillator(); const g = ctx.createGain();
+      o.frequency.value = ok ? 1560 : 220; o.type = "sine"; g.gain.value = 0.08;
+      o.connect(g); g.connect(ctx.destination); o.start(); o.stop(ctx.currentTime + (ok ? 0.09 : 0.22));
+    } catch {}
+    try { navigator.vibrate && navigator.vibrate(ok ? 25 : [60, 40, 60]); } catch {}
+  };
+  const focusScan = () => setTimeout(() => scanRef.current && scanRef.current.focus(), 30);
+
+  const cats = ["সব", "⭐ বেশি বিক্রি", "🏷️ অফার", "⚖️ ওজন পণ্য", ...new Set(data.products.map((p) => p.cat))];
+  const soldQty = {};
+  data.sales.forEach((s) => (s.items || []).forEach((i) => { soldQty[i.pid] = (soldQty[i.pid] || 0) + (Number(i.qty) || 0); }));
   const ql = q.trim().toLowerCase();
-  const suggestions = ql
-    ? data.products.filter((p) => p.name.toLowerCase().includes(ql) || p.barcode.includes(ql) || (p.cat || "").toLowerCase().includes(ql)).slice(0, 8)
-    : [];
+  const matchQ = (p) => !ql || p.name.toLowerCase().includes(ql) || String(p.barcode || "").includes(ql) || String(p.plu || "") === ql || (p.cat || "").toLowerCase().includes(ql) || (p.brand || "").toLowerCase().includes(ql);
+  let list = data.products.filter((p) => matchQ(p) && (
+    cat === "সব" || p.cat === cat ||
+    (cat === "⭐ বেশি বিক্রি" && (p.favourite || soldQty[p.id] > 0)) ||
+    (cat === "🏷️ অফার" && (effPrice(p) < p.price || (Number(p.buyQty) > 0 && Number(p.freeQty) > 0))) ||
+    (cat === "⚖️ ওজন পণ্য" && isWeighed(p))
+  ));
+  list = [...list].sort((a, b) => (cat === "⭐ বেশি বিক্রি" ? (soldQty[b.id] || 0) - (soldQty[a.id] || 0) : (b.favourite ? 1 : 0) - (a.favourite ? 1 : 0)));
+  const suggestions = ql ? data.products.filter(matchQ).slice(0, 8) : [];
   const selCustomer = data.customers.find((c) => c.id === customerId);
   const prevDue = selCustomer ? (selCustomer.due || 0) : 0;
   const lines = cart.map((c) => c.custom
     ? { ...c, p: { id: c.pid, name: c.name, unit: c.unit || "পিস", price: c.price, cost: c.cost || 0, stock: 999999 } }
     : { ...c, p: data.products.find((p) => p.id === c.pid) })
-    .filter((l) => l.p).map((l) => ({ ...l, price: l.price ?? l.p.price }));
-  const subtotal = lines.reduce((a, l) => a + l.qty * l.price, 0);
+    .filter((l) => l.p).map((l) => {
+      const price = l.price ?? effPrice(l.p);
+      const buy = Number(l.p.buyQty) || 0, free = Number(l.p.freeQty) || 0;
+      const freeUnits = buy > 0 && free > 0 ? Math.floor(l.qty / (buy + free)) * free : 0;
+      const lineTotal = Math.max(0, (l.qty - freeUnits) * price);
+      const regular = l.qty * (Number(l.p.price) || price);
+      return { ...l, price, freeUnits, lineTotal, regular, saving: Math.max(0, regular - lineTotal) };
+    });
+  const subtotal = lines.reduce((a, l) => a + l.lineTotal, 0);
+  const offerSavings = lines.reduce((a, l) => a + l.saving, 0);
+  const itemCount = lines.reduce((a, l) => a + (isWeighed(l.p) ? 1 : l.qty), 0);
   const discountNum = Math.min(Math.max(0, Number(discount) || 0), subtotal);
   const vatAmt = Math.round((subtotal - discountNum) * (data.settings.vat || 0) / 100);
-  const total = Math.max(0, subtotal - discountNum + vatAmt);
-  // ক্যাশ: পুরো টাকা জমা, বাকি ০। ক্রেডিট: যত জমা দিলেন বাদে বাকিটা কাস্টমারের খাতায়
+  const total = Math.max(0, Math.round(subtotal - discountNum + vatAmt));
   const paidNum = payType === "ক্যাশ" ? total : Math.min(Math.max(0, Number(paid) || 0), total);
   const due = Math.max(0, total - paidNum);
   const change = payType === "ক্যাশ" && paid !== "" ? Math.max(0, (Number(paid) || 0) - total) : 0;
 
-  const add = (p) => {
-    if (p.stock <= 0) { toast("⚠️ স্টক শেষ: " + p.name); return; }
+  const addQty = (p, qty, silent) => {
+    if (!p || qty <= 0) return;
+    if (p.stock <= 0) { beep(false); toast("⚠️ স্টক শেষ: " + p.name); return; }
     setCart((c) => {
-      const ex = c.find((x) => x.pid === p.id);
-      if (ex) return c.map((x) => x.pid === p.id ? { ...x, qty: Math.min(x.qty + 1, p.stock) } : x);
-      return [...c, { pid: p.id, qty: 1, price: p.price }];
+      const ex = c.find((x) => x.pid === p.id && !x.custom);
+      if (ex) return c.map((x) => x.pid === p.id ? { ...x, qty: Math.min(roundQty(x.qty + qty), p.stock) } : x);
+      return [...c, { pid: p.id, qty: Math.min(roundQty(qty), p.stock), price: effPrice(p) }];
     });
+    setLastScan(p.name + " — " + fmtQty(qty) + " " + p.unit + " · " + money(qty * effPrice(p), cur));
+    if (!silent) { beep(true); toast("✅ " + p.name); }
   };
-  const pickSuggestion = (p) => { add(p); setQ(""); setShowSug(false); setHi(0); toast("যোগ হয়েছে: " + p.name); if (scanRef.current) scanRef.current.focus(); };
+  const add = (p) => {
+    if (isWeighed(p)) { setWeightItem({ p, grams: "" }); return; }
+    addQty(p, 1);
+  };
+  const pickSuggestion = (p) => { add(p); setQ(""); setShowSug(false); setHi(0); focusScan(); };
+  const scanCode = (raw) => {
+    const code = String(raw || "").trim();
+    if (!code) return;
+    // ওজন স্কেলের বারকোড: 2 + PLU(5) + ওজন গ্রাম(5) + চেক ডিজিট
+    const scale = code.match(/^2(\d{5})(\d{5})\d$/);
+    if (scale) {
+      const plu = scale[1].replace(/^0+/, "");
+      const grams = parseInt(scale[2], 10);
+      const p = data.products.find((x) => String(x.plu || "").replace(/^0+/, "") === plu && plu);
+      if (p && grams > 0) { addQty(p, p.unit === "গ্রাম" ? grams : grams / 1000); setQ(""); focusScan(); return; }
+    }
+    const p = data.products.find((x) => String(x.barcode) === code)
+      || data.products.find((x) => x.plu && String(x.plu).replace(/^0+/, "") === code.replace(/^0+/, ""))
+      || suggestions[hi] || suggestions[0];
+    if (p) pickSuggestion(p);
+    else { beep(false); toast("⚠️ এই বারকোড/PLU-র পণ্য পাওয়া যায়নি: " + bn(code)); }
+  };
   const scan = (e) => {
     if (e.key === "ArrowDown") { e.preventDefault(); setShowSug(true); setHi((h) => Math.min(h + 1, suggestions.length - 1)); return; }
     if (e.key === "ArrowUp") { e.preventDefault(); setHi((h) => Math.max(h - 1, 0)); return; }
-    if (e.key === "Escape") { setShowSug(false); return; }
+    if (e.key === "Escape") { setShowSug(false); setQ(""); return; }
     if (e.key !== "Enter") return;
-    e.preventDefault();
-    const code = q.trim();
-    const exact = data.products.find((x) => x.barcode === code);
-    const p = exact || suggestions[hi] || suggestions[0];
-    if (p) pickSuggestion(p);
-    else toast("⚠️ এই নাম/বারকোডের পণ্য পাওয়া যায়নি");
+    e.preventDefault(); scanCode(q);
   };
+  // USB বারকোড স্ক্যানার: কাউন্টার স্ক্রিনের যেকোনো জায়গা থেকে স্ক্যান করলেই ধরে (দ্রুত টাইপ + Enter)
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === "F2") { e.preventDefault(); focusScan(); return; }
+      if (e.key === "F9") { e.preventDefault(); checkoutRef.current && checkoutRef.current(); return; }
+      const t = e.target;
+      const typing = t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT");
+      if (typing) return;
+      const now = Date.now();
+      if (now - scanBuf.current.at > 120) scanBuf.current.text = "";
+      scanBuf.current.at = now;
+      if (e.key === "Enter") {
+        const code = scanBuf.current.text; scanBuf.current.text = "";
+        if (code.length >= 4) { e.preventDefault(); scanCodeRef.current(code); }
+      } else if (e.key && e.key.length === 1) scanBuf.current.text += e.key;
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  const scanCodeRef = useRef(scanCode); scanCodeRef.current = scanCode;
+
   const scanCamera = async () => {
     try {
-      if (!("BarcodeDetector" in window)) { toast("এই ফোনে ক্যামেরা স্ক্যান চলবে না — বারকোড স্ক্যানার বা হাতে লিখুন"); return; }
+      if (!("BarcodeDetector" in window)) { toast("এই ফোনে ক্যামেরা স্ক্যান চলবে না — USB বারকোড স্ক্যানার বা হাতে লিখুন"); return; }
       const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
       const video = document.createElement("video"); video.srcObject = stream; await video.play();
-      toast("ক্যামেরা চালু — বারকোডের দিকে ধরুন");
+      toast("📷 ক্যামেরা চালু — বারকোডের দিকে ধরুন");
       const det = new window.BarcodeDetector();
       const started = Date.now();
       const tick = async () => {
         const codes = await det.detect(video).catch(() => []);
-        if (codes.length) {
-          stream.getTracks().forEach((t) => t.stop());
-          const p = data.products.find((x) => x.barcode === codes[0].rawValue);
-          if (p) { add(p); toast("যোগ হয়েছে: " + p.name); } else toast("⚠️ পণ্য পাওয়া যায়নি: " + codes[0].rawValue);
-          return;
-        }
-        if (Date.now() - started < 20000) requestAnimationFrame(tick);
+        if (codes.length) { stream.getTracks().forEach((t) => t.stop()); scanCode(codes[0].rawValue); return; }
+        if (Date.now() - started < 30000) requestAnimationFrame(tick);
         else { stream.getTracks().forEach((t) => t.stop()); toast("স্ক্যান হয়নি, আবার চেষ্টা করুন"); }
       };
       tick();
     } catch { toast("ক্যামেরা খোলা যায়নি"); }
+  };
+
+  const clearBill = () => { setCart([]); setDiscount(0); setPaid(""); setCustomerId(""); setPayType("ক্যাশ"); setPay("নগদ"); setGuest({ name: "", phone: "", address: "" }); setInvDate(today()); setLastScan(""); focusScan(); };
+  const holdBill = () => {
+    if (!lines.length) { toast("কার্ট খালি — হোল্ড করার কিছু নেই"); return; }
+    setHeld((h) => [{ id: uid("hold"), at: clock, cart, customerId, discount, total, items: lines.length }, ...h]);
+    clearBill(); toast("⏸️ বিল হোল্ড করা হয়েছে — পরের কাস্টমার আসুন");
+  };
+  const recallBill = (h) => {
+    if (lines.length && !confirm("কার্টে এখন পণ্য আছে। হোল্ড বিল আনলে এগুলো বাদ যাবে। আনবেন?")) return;
+    setCart(h.cart); setCustomerId(h.customerId || ""); setDiscount(h.discount || 0);
+    setHeld((x) => x.filter((y) => y.id !== h.id)); focusScan(); toast("▶️ হোল্ড বিল ফিরিয়ে আনা হয়েছে");
   };
 
   const checkout = () => {
@@ -483,151 +586,249 @@ function POS({ data, cur, update, toast }) {
     const cust = data.customers.find((c) => c.id === customerId);
     const inv = {
       id: uid("inv"), no: nextInvNo(data), date: invDate || today(),
+      counter: data.settings.counterNo || 1, cashier: data.settings.cashierName || "",
       dueDate: addDays(invDate || today(), data.settings.dueDays), dueTerms: data.settings.dueTerms || "",
       customerTrn: cust ? (cust.trn || "") : (guest.trn || ""),
       shippingAddress: cust ? (cust.shippingAddress || "") : (guest.shippingAddress || ""),
       customerId, customer: cust ? cust.name : (guest.name.trim() || "সাধারণ ক্রেতা"),
       customerPhone: cust ? cust.phone : guest.phone, customerAddress: cust ? cust.address : guest.address,
-      items: lines.map((l) => ({ pid: l.custom ? "" : l.p.id, name: l.p.name, qty: l.qty, unit: l.p.unit, price: l.price, cost: l.p.cost, custom: !!l.custom, taxRate: l.custom ? "" : (l.p.taxRate ?? "") })),
-      subtotal, discount: discountNum, vat: vatAmt, total, paid: paidNum, due,
+      items: lines.map((l) => ({ pid: l.custom ? "" : l.p.id, name: l.p.name, qty: l.qty, unit: l.p.unit, price: l.price, regularPrice: l.p.price, lineTotal: Math.round(l.lineTotal), freeUnits: l.freeUnits || 0, offerText: l.p.offerText || (l.freeUnits ? "ফ্রি " + fmtQty(l.freeUnits) + " " + l.p.unit : ""), cost: l.p.cost, custom: !!l.custom, taxRate: l.custom ? "" : (l.p.taxRate ?? "") })),
+      subtotal: Math.round(subtotal), discount: discountNum, vat: vatAmt, total, paid: paidNum, due,
+      offerSavings: Math.round(offerSavings),
       prevDue: cust ? (cust.due || 0) : 0,
       totalDueAfter: cust ? (cust.due || 0) + due : due,
       payType, pay: payType === "ক্রেডিট" && paidNum === 0 ? "বাকি" : pay,
     };
     update((d) => {
-      lines.forEach((l) => { if (l.custom) return; const p = d.products.find((x) => x.id === l.p.id); if (p) p.stock = Math.max(0, p.stock - l.qty); logStock(d, l.p.id, l.p.name, -l.qty, "বিক্রি", inv.no); });
+      lines.forEach((l) => { if (l.custom) return; const p = d.products.find((x) => x.id === l.p.id); if (p) p.stock = Math.max(0, roundQty(p.stock - l.qty)); logStock(d, l.p.id, l.p.name, -l.qty, "বিক্রি", inv.no); });
       if (cust && due > 0) { const c = d.customers.find((x) => x.id === cust.id); if (c) c.due += due; }
       if (cust && d.settings.loyaltyPoints) { const c = d.customers.find((x) => x.id === cust.id); const rate = Number(d.settings.pointsRate) || 100; if (c && rate > 0) c.points = (c.points || 0) + Math.floor(total / rate); }
       d.sales.unshift(inv);
     }, "✅ বিক্রি সম্পন্ন — " + money(total, cur));
+    beep(true);
     setInvoice(inv);
-    setCart([]); setDiscount(0); setPaid(""); setCustomerId(""); setPayType("ক্যাশ"); setGuest({ name: "", phone: "", address: "" }); setInvDate(today());
+    clearBill();
   };
+  checkoutRef.current = checkout;
 
+  const denoms = [10, 20, 50, 100, 200, 500, 1000];
   return (
-    <div className="pos">
-      <div className="card">
-        <h3>🧾 POS — পণ্য বেছে নিন</h3>
-        <div className="toolbar">
-          <div className="grow sug-wrap">
-            <input ref={scanRef} value={q} autoFocus
-              onChange={(e) => { setQ(e.target.value); setShowSug(true); setHi(0); }}
-              onFocus={() => q.trim() && setShowSug(true)}
-              onBlur={() => setTimeout(() => setShowSug(false), 180)}
-              onKeyDown={scan}
-              placeholder="🔍 আইটেমের নাম লিখুন — লিস্ট অটো আসবে, বা বারকোড স্ক্যান করুন" />
-            {showSug && q.trim() && (
-              <div className="sug-list">
-                {suggestions.map((p, i) => (
-                  <button key={p.id} type="button" className={"sug-item" + (i === hi ? " on" : "")}
-                    onMouseDown={(e) => { e.preventDefault(); pickSuggestion(p); }}
-                    onMouseEnter={() => setHi(i)}>
-                    <span className="sug-name">{p.name}<small>{p.cat} · বারকোড {bn(p.barcode)}</small></span>
-                    <span className="sug-meta"><b>{money(p.price, cur)}</b><small className={p.stock <= (p.low ?? 10) ? "sug-low" : ""}>স্টক {bn(p.stock)} {p.unit}{p.stock <= 0 ? " — শেষ" : ""}</small></span>
-                  </button>
-                ))}
-                {!suggestions.length && <div className="sug-empty">কোনো আইটেম মেলেনি — নাম বা বারকোড ঠিক করে লিখুন</div>}
+    <div className={"pos-wrap" + (counterMode ? " counter-mode" : "")}>
+      <div className="counter-strip">
+        <div className="counter-id">🖥️ কাউন্টার {bn(data.settings.counterNo || 1)}<small>{data.settings.cashierName ? "ক্যাশিয়ার: " + data.settings.cashierName : data.settings.shop}</small></div>
+        <div className="counter-clock">{clock}<small>{bn(today())}</small></div>
+        <div className="counter-next">পরের বিল<small>{bn(nextInvNo(data))}</small></div>
+        <div className="counter-last">{lastScan ? "✅ " + lastScan : "বারকোড স্ক্যান করুন — স্ক্যানার যেকোনো জায়গা থেকে কাজ করবে"}<small>F2 = খোঁজা · F9 = বিক্রি সম্পন্ন</small></div>
+        <button className="counter-btn" onClick={() => setCustDisplay(true)}>📺 কাস্টমার স্ক্রিন</button>
+        <button className="counter-btn" onClick={() => setCounterMode(!counterMode)}>{counterMode ? "সাধারণ স্ক্রিন" : "🖥️ কাউন্টার মোড"}</button>
+      </div>
+      <div className="pos">
+        <div className="card pos-left">
+          <div className="toolbar pos-scanbar">
+            <div className="grow sug-wrap">
+              <input ref={scanRef} className="scan-input" value={q} autoFocus inputMode="search"
+                onChange={(e) => { setQ(e.target.value); setShowSug(true); setHi(0); }}
+                onFocus={() => q.trim() && setShowSug(true)}
+                onBlur={() => setTimeout(() => setShowSug(false), 180)}
+                onKeyDown={scan}
+                placeholder="📷 বারকোড স্ক্যান / PLU / নাম লিখুন…" />
+              {showSug && q.trim() && (
+                <div className="sug-list">
+                  {suggestions.map((p, i) => (
+                    <button key={p.id} type="button" className={"sug-item" + (i === hi ? " on" : "")}
+                      onMouseDown={(e) => { e.preventDefault(); pickSuggestion(p); }} onMouseEnter={() => setHi(i)}>
+                      <span className="sug-name">{p.name}<small>{p.cat} · বারকোড {bn(p.barcode)}{p.plu ? " · PLU " + bn(p.plu) : ""}{isWeighed(p) ? " · ⚖️ ওজন" : ""}</small></span>
+                      <span className="sug-meta"><b>{money(effPrice(p), cur)}{isWeighed(p) ? "/" + p.unit : ""}</b><small className={p.stock <= (p.low ?? 10) ? "sug-low" : ""}>স্টক {fmtQty(p.stock)} {p.unit}{p.stock <= 0 ? " — শেষ" : ""}</small></span>
+                    </button>
+                  ))}
+                  {!suggestions.length && <div className="sug-empty">কোনো আইটেম মেলেনি — নাম, বারকোড বা PLU ঠিক করে লিখুন</div>}
+                </div>
+              )}
+            </div>
+            <button className="btn gold pos-bigbtn" onClick={scanCamera}>📷<br />ক্যামেরা স্ক্যান</button>
+            <button className="btn light pos-bigbtn" onClick={() => setCustomItem({ name: "", qty: 1, price: "", cost: "", unit: splitList(data.settings.units, ["পিস"])[0] || "পিস", saveToStock: true, cat: splitList(data.settings.categories, CATS)[0] || "অন্যান্য" })}>✏️<br />নিজের আইটেম</button>
+          </div>
+          <div className="cat-tiles">
+            {cats.map((c) => <button key={c} className={"cat-tile" + (cat === c ? " on" : "")} onClick={() => setCat(c)}><span>{catIcon(c)}</span>{c.replace(/^[⭐🏷️⚖️]\s*/, "")}</button>)}
+          </div>
+          <div className="prod-grid counter-grid">
+            {list.map((p) => {
+              const ep = effPrice(p), off = ep < p.price;
+              const bundle = Number(p.buyQty) > 0 && Number(p.freeQty) > 0;
+              return (
+                <button key={p.id} className={"prod counter-prod" + (p.stock <= 0 ? " out" : "")} onClick={() => add(p)}>
+                  {off && <span className="offer-badge">🏷️ {bn(Math.round((1 - ep / p.price) * 100))}% ছাড়</span>}
+                  {bundle && <span className="offer-badge bundle">{bn(p.buyQty)} কিনলে {bn(p.freeQty)} ফ্রি</span>}
+                  {isWeighed(p) && <span className="weigh-badge">⚖️ ওজন</span>}
+                  <div className="pn">{p.favourite ? "⭐ " : ""}{p.name}</div>
+                  <div className="pp">{money(ep, cur)}{isWeighed(p) ? <small> /{p.unit}</small> : null}{off ? <s>{money(p.price, cur)}</s> : null}</div>
+                  {p.offerText ? <div className="offer-text">{p.offerText}</div> : null}
+                  <div className="ps">{p.plu ? "PLU " + bn(p.plu) + " · " : ""}স্টক {fmtQty(p.stock)} {p.unit}{p.stock <= (p.low ?? 10) ? " ⚠️" : ""}</div>
+                </button>
+              );
+            })}
+            {!list.length && <div className="empty">কোনো পণ্য পাওয়া যায়নি</div>}
+          </div>
+          <p className="muted" style={{ marginBottom: 0 }}>💡 ওজন পণ্যে চাপ দিলে ওজনের প্যাড আসবে। স্কেলের ছাপানো বারকোড (২ দিয়ে শুরু) স্ক্যান করলে ওজন নিজে বসে যাবে — পণ্যে PLU নম্বর বসানো থাকতে হবে।</p>
+        </div>
+        <div className="card pos-right">
+          <div className="cart-head">
+            <h3>🛒 চলতি বিল</h3>
+            <span className="badge b-blue">{fmtQty(itemCount)}টি আইটেম</span>
+            <span className="sp" />
+            <button className="btn light sm" onClick={holdBill}>⏸️ হোল্ড</button>
+            <button className="btn red sm" onClick={() => lines.length && confirm("কার্ট খালি করবেন?") && clearBill()}>🗑️ খালি</button>
+          </div>
+          {held.length > 0 && (
+            <div className="held-row">{held.map((h) => (
+              <button key={h.id} className="held-chip" onClick={() => recallBill(h)}>⏸️ হোল্ড বিল · {bn(h.items)} আইটেম · {money(h.total, cur)}<small>{h.at}</small></button>
+            ))}</div>
+          )}
+          <div className="cart-lines">
+            {!lines.length && <div className="empty cart-empty">📷 বারকোড স্ক্যান করুন<br />বা বাঁ দিক থেকে পণ্যে চাপ দিন</div>}
+            {lines.map((l) => {
+              const step = isWeighed(l.p) ? 0.1 : 1;
+              return (
+                <div key={l.pid} className="cart-line">
+                  <div className="cl-main"><b>{l.p.name}</b>
+                    {l.freeUnits > 0 && <span className="badge b-green">🎁 {fmtQty(l.freeUnits)} {l.p.unit} ফ্রি</span>}
+                    {l.saving > 0 && <span className="badge b-amber">সাশ্রয় {money(l.saving, cur)}</span>}
+                    <div className="muted cl-price">{cur}
+                      <input type="number" min="0" value={l.price} aria-label="দাম"
+                        onChange={(e) => setCart(cart.map((x) => x.pid === l.pid ? { ...x, price: Number(e.target.value) || 0 } : x))} />
+                      /{l.p.unit}{l.price < l.p.price ? <s> {money(l.p.price, cur)}</s> : null}
+                    </div>
+                  </div>
+                  <span className="qty big-qty">
+                    <button aria-label="কমান" onClick={() => setCart(cart.map((x) => x.pid === l.pid ? { ...x, qty: roundQty(x.qty - step) } : x).filter((x) => x.qty > 0))}>−</button>
+                    <input value={fmtQty(l.qty)} aria-label="পরিমাণ" inputMode="decimal"
+                      onChange={(e) => { const v = parseFloat(e.target.value.replace(/[০-৯]/g, (d) => "০১২৩৪৫৬৭৮৯".indexOf(d))) || 0; setCart(cart.map((x) => x.pid === l.pid ? { ...x, qty: Math.min(v, l.p.stock) } : x).filter((x) => x.qty > 0)); }} />
+                    <button aria-label="বাড়ান" onClick={() => isWeighed(l.p) && !l.custom ? setWeightItem({ p: l.p, grams: "" }) : addQty(l.p, step)}>+</button>
+                  </span>
+                  <span className="cl-unit">{l.p.unit}</span>
+                  <b className="cl-total">{money(l.lineTotal, cur)}</b>
+                  <button className="icon-btn" title="আইটেম বাদ দিন" onClick={() => setCart(cart.filter((x) => x.pid !== l.pid))}>🗑️</button>
+                </div>
+              );
+            })}
+          </div>
+          <div className="counter-total">
+            <span>মোট দিতে হবে</span>
+            <b>{money(total, cur)}</b>
+            {offerSavings > 0 && <small>🏷️ অফারে সাশ্রয় {money(offerSavings, cur)}</small>}
+          </div>
+          <div style={{ marginTop: 10 }}>
+            <label>কাস্টমার (ক্রেডিট/বাকির জন্য জরুরি)</label>
+            <select value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
+              <option value="">সাধারণ ক্রেতা</option>
+              {data.customers.map((c) => <option key={c.id} value={c.id}>{c.name} — আগের বাকি {money(c.due, cur)}</option>)}
+            </select>
+            {selCustomer && (
+              <div className="prev-due">
+                <span>আগের বাকি: <b>{money(prevDue, cur)}</b></span>
+                <span>এই বিলে বাকি: <b>{money(due, cur)}</b></span>
+                <span>সব মিলিয়ে: <b>{money(prevDue + due, cur)}</b></span>
+              </div>
+            )}
+            {!customerId && (
+              <div className="fgrid" style={{ marginTop: 10 }}>
+                <Field label="কাস্টমারের নাম (ইনভয়েসে যাবে)"><input value={guest.name} onChange={(e) => setGuest({ ...guest, name: e.target.value })} placeholder="সাধারণ ক্রেতা" /></Field>
+                <Field label="মোবাইল"><input value={guest.phone} onChange={(e) => setGuest({ ...guest, phone: e.target.value })} /></Field>
+                <Field label="ঠিকানা" full><input value={guest.address} onChange={(e) => setGuest({ ...guest, address: e.target.value })} /></Field>
+                {data.settings.partyTrn && <Field label="TRN নম্বর"><input value={guest.trn || ""} onChange={(e) => setGuest({ ...guest, trn: e.target.value })} placeholder="Tax Registration No." /></Field>}
+                {data.settings.partyShipping && <Field label="শিপিং / ডেলিভারির ঠিকানা"><input value={guest.shippingAddress || ""} onChange={(e) => setGuest({ ...guest, shippingAddress: e.target.value })} /></Field>}
               </div>
             )}
           </div>
-          <button className="btn light" onClick={scanCamera}>📷 ক্যামেরা স্ক্যান</button>
-        </div>
-        <div className="tabs" style={{ padding: "0 0 12px" }}>
-          {cats.map((c) => <button key={c} className={"tab" + (cat === c ? " on" : "")} onClick={() => setCat(c)}>{c}</button>)}
-        </div>
-        <div className="prod-grid">
-          {list.map((p) => (
-            <button key={p.id} className="prod" onClick={() => add(p)}>
-              <div className="pn">{p.name}</div>
-              <div className="pp">{money(p.price, cur)}</div>
-              <div className="ps">স্টক: {bn(p.stock)} {p.unit}{p.stock <= (p.low ?? 10) ? " ⚠️" : ""}</div>
-            </button>
-          ))}
-          {!list.length && <div className="empty">কোনো পণ্য পাওয়া যায়নি</div>}
-        </div>
-      </div>
-      <div className="card">
-        <h3>🛒 কার্ট ({bn(lines.length)}টি পণ্য)</h3>
-        {!lines.length && <div className="empty">বাঁ দিক থেকে পণ্যে চাপ দিন</div>}
-        {lines.map((l) => (
-          <div key={l.pid} style={{ display: "flex", gap: 8, alignItems: "center", padding: "8px 0", borderTop: "1px solid #edf3ed" }}>
-            <div style={{ flex: 1 }}><b style={{ fontSize: 14.5 }}>{l.p.name}</b>
-              <div className="muted" style={{ display: "flex", alignItems: "center", gap: 5 }}>দাম {cur}
-                <input type="number" min="0" value={l.price} style={{ width: 84, padding: "3px 7px" }}
-                  onChange={(e) => setCart(cart.map((x) => x.pid === l.pid ? { ...x, price: Number(e.target.value) || 0 } : x))} />
-                × {bn(l.qty)} {l.p.unit}</div></div>
-            <span className="qty">
-              <button onClick={() => setCart(cart.map((x) => x.pid === l.pid ? { ...x, qty: x.qty - 1 } : x).filter((x) => x.qty > 0))}>−</button>
-              <input value={bn(l.qty)} onChange={(e) => { const v = parseInt(e.target.value.replace(/[০-৯]/g, (d) => "০১২৩৪৫৬৭৮৯".indexOf(d))) || 0; setCart(cart.map((x) => x.pid === l.pid ? { ...x, qty: Math.min(v, l.p.stock) } : x).filter((x) => x.qty > 0)); }} />
-              <button onClick={() => add(l.p)}>+</button>
-            </span>
-            <b style={{ width: 82, textAlign: "right" }}>{money(l.qty * l.price, cur)}</b>
-            <button className="icon-btn" title="আইটেম বাদ দিন" onClick={() => setCart(cart.filter((x) => x.pid !== l.pid))}>🗑️</button>
+          <div className="row" style={{ marginTop: 10 }}>
+            <div><label>ডিসকাউন্ট ({cur})</label><input type="number" value={discount} onChange={(e) => setDiscount(e.target.value)} /></div>
+            <div><label>ইনভয়েসের তারিখ</label><input type="date" value={invDate} onChange={(e) => setInvDate(e.target.value)} /></div>
           </div>
-        ))}
-        <button className="btn light" style={{ width: "100%", marginTop: 12 }}
-          onClick={() => { if (scanRef.current) { scanRef.current.focus(); scanRef.current.scrollIntoView({ behavior: "smooth", block: "center" }); } }}>
-          ➕ একটার পর একটা আইটেম যোগ করুন</button>
-        <button className="btn gold" style={{ width: "100%", marginTop: 8 }}
-          onClick={() => setCustomItem({ name: "", qty: 1, price: "", cost: "", unit: splitList(data.settings.units, ["পিস"])[0] || "পিস", saveToStock: true, cat: splitList(data.settings.categories, CATS)[0] || "অন্যান্য" })}>
-          ✏️ নিজের মতো করে নতুন আইটেম যোগ করুন</button>
-        <div className="row" style={{ marginTop: 12 }}>
-          <div><label>ইনভয়েসের তারিখ</label><input type="date" value={invDate} onChange={(e) => setInvDate(e.target.value)} /></div>
+          <label style={{ marginTop: 12 }}>পেমেন্ট মাধ্যম</label>
+          <div className="pay-methods">
+            {[["নগদ", "💵"], ["কার্ড", "💳"], ["বিকাশ", "📱"], ["রকেট", "🚀"], ["ব্যাংক", "🏦"]].map(([m, ic]) => (
+              <button key={m} type="button" className={pay === m ? "on" : ""} onClick={() => { setPay(m); if (m !== "নগদ") setPaid(""); }}><span>{ic}</span>{m}</button>
+            ))}
+          </div>
+          <label style={{ marginTop: 4 }}>পেমেন্টের ধরন</label>
+          <div className="pay-toggle">
+            <button type="button" className={payType === "ক্যাশ" ? "on cash" : ""} onClick={() => { setPayType("ক্যাশ"); setPaid(""); }}>💵 ক্যাশ পেমেন্ট<br /><small>পুরো টাকা এখনই, বাকি থাকবে না</small></button>
+            <button type="button" className={payType === "ক্রেডিট" ? "on credit" : ""} onClick={() => { setPayType("ক্রেডিট"); setPaid(""); }}>📒 ক্রেডিট (বাকি)<br /><small>বাকি টাকা কাস্টমারের খাতায় যাবে</small></button>
+          </div>
+          <label>{payType === "ক্যাশ" ? "ক্রেতা দিলেন — ফেরত হিসাবের জন্য" : "এখন জমা দিলেন"} ({cur})</label>
+          <input className="paid-input" type="number" min="0" value={paid} placeholder={String(total)} onChange={(e) => setPaid(e.target.value)} />
+          <div className="denom-row">
+            <button onClick={() => setPaid(String(total))}>ঠিক টাকা</button>
+            {denoms.map((d) => <button key={d} onClick={() => setPaid(String((Number(paid) || 0) + d))}>+{bn(d)}</button>)}
+            <button onClick={() => setPaid("")}>মুছুন</button>
+          </div>
+          <div className="total-line"><span>সাবটোটাল</span><span>{money(subtotal, cur)}</span></div>
+          {offerSavings > 0 && <div className="total-line" style={{ color: "#b45309", fontWeight: 700 }}><span>🏷️ অফারে সাশ্রয়</span><span>{money(offerSavings, cur)}</span></div>}
+          <div className="total-line"><span>ডিসকাউন্ট</span><span>−{money(discountNum, cur)}</span></div>
+          {vatAmt > 0 && <div className="total-line"><span>ভ্যাট ({bn(data.settings.vat)}%)</span><span>{money(vatAmt, cur)}</span></div>}
+          <div className="total-line grand"><span>মোট</span><span>{money(total, cur)}</span></div>
+          {selCustomer && prevDue > 0 && <div className="total-line" style={{ color: "#92400e" }}><span>কাস্টমারের আগের বাকি</span><span>{money(prevDue, cur)}</span></div>}
+          {selCustomer && (prevDue > 0 || due > 0) && <div className="total-line" style={{ color: "#b91c1c", fontWeight: 800 }}><span>সব মিলিয়ে মোট বাকি হবে</span><span>{money(prevDue + due, cur)}</span></div>}
+          <div className="total-line"><span>জমা ({payType === "ক্রেডিট" ? "ক্রেডিট" : "ক্যাশ"} · {pay})</span><span>{money(paidNum, cur)}</span></div>
+          <div className="total-line" style={{ fontWeight: 800, color: due > 0 ? "#b91c1c" : "#0b6e3f" }}><span>এই বিলে বাকি</span><span>{money(due, cur)}</span></div>
+          {change > 0 && <div className="change-box">💸 ফেরত দিতে হবে: <b>{money(change, cur)}</b></div>}
+          <button className="btn checkout-btn" onClick={checkout} disabled={!lines.length}>✅ বিক্রি সম্পন্ন করুন (F9)</button>
         </div>
-        <div style={{ marginTop: 12 }}>
-          <label>কাস্টমার (ক্রেডিট/বাকির জন্য জরুরি)</label>
-          <select value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
-            <option value="">সাধারণ ক্রেতা</option>
-            {data.customers.map((c) => <option key={c.id} value={c.id}>{c.name} — আগের বাকি {money(c.due, cur)}</option>)}
-          </select>
-          {selCustomer && (
-            <div className="prev-due">
-              <span>আগের বাকি: <b>{money(prevDue, cur)}</b></span>
-              <span>এই বিলে বাকি: <b>{money(due, cur)}</b></span>
-              <span>সব মিলিয়ে মোট বাকি: <b>{money(prevDue + due, cur)}</b></span>
-            </div>
-          )}
-          {!customerId && (
-            <div className="fgrid" style={{ marginTop: 10 }}>
-              <Field label="কাস্টমারের নাম (ইনভয়েসে যাবে)"><input value={guest.name} onChange={(e) => setGuest({ ...guest, name: e.target.value })} placeholder="সাধারণ ক্রেতা" /></Field>
-              <Field label="মোবাইল"><input value={guest.phone} onChange={(e) => setGuest({ ...guest, phone: e.target.value })} /></Field>
-              <Field label="ঠিকানা" full><input value={guest.address} onChange={(e) => setGuest({ ...guest, address: e.target.value })} /></Field>
-              {data.settings.partyTrn && <Field label="TRN নম্বর"><input value={guest.trn || ""} onChange={(e) => setGuest({ ...guest, trn: e.target.value })} placeholder="Tax Registration No." /></Field>}
-              {data.settings.partyShipping && <Field label="শিপিং / ডেলিভারির ঠিকানা"><input value={guest.shippingAddress || ""} onChange={(e) => setGuest({ ...guest, shippingAddress: e.target.value })} /></Field>}
-            </div>
-          )}
-        </div>
-        <div className="row" style={{ marginTop: 10 }}>
-          <div><label>ডিসকাউন্ট ({cur})</label><input type="number" value={discount} onChange={(e) => setDiscount(e.target.value)} /></div>
-          <div><label>পেমেন্ট মাধ্যম</label>
-            <select value={pay} onChange={(e) => setPay(e.target.value)}>
-              {["নগদ", "বিকাশ", "নগদ (মোবাইল)", "রকেট", "কার্ড", "ব্যাংক"].map((x) => <option key={x}>{x}</option>)}
-            </select></div>
-          <div><label>{payType === "ক্যাশ" ? "ক্রেতা দিলেন (" + cur + ") — ফেরত হিসাবের জন্য" : "এখন জমা দিলেন (" + cur + ")"}</label>
-            <input type="number" min="0" value={paid} placeholder={String(total)} onChange={(e) => setPaid(e.target.value)} /></div>
-        </div>
-        <label style={{ marginTop: 12 }}>পেমেন্টের ধরন</label>
-        <div className="pay-toggle">
-          <button type="button" className={payType === "ক্যাশ" ? "on cash" : ""} onClick={() => { setPayType("ক্যাশ"); setPaid(""); }}>💵 ক্যাশ পেমেন্ট<br /><small>পুরো টাকা এখনই, বাকি থাকবে না</small></button>
-          <button type="button" className={payType === "ক্রেডিট" ? "on credit" : ""} onClick={() => { setPayType("ক্রেডিট"); setPaid(""); }}>📒 ক্রেডিট (বাকি)<br /><small>বাকি টাকা কাস্টমারের খাতায় যাবে</small></button>
-        </div>
-        <div className="total-line"><span>সাবটোটাল</span><span>{money(subtotal, cur)}</span></div>
-        <div className="total-line"><span>ডিসকাউন্ট</span><span>−{money(discountNum, cur)}</span></div>
-        {vatAmt > 0 && <div className="total-line"><span>ভ্যাট ({bn(data.settings.vat)}%)</span><span>{money(vatAmt, cur)}</span></div>}
-        <div className="total-line grand"><span>মোট</span><span>{money(total, cur)}</span></div>
-        {selCustomer && prevDue > 0 && <div className="total-line" style={{ color: "#92400e" }}><span>কাস্টমারের আগের বাকি</span><span>{money(prevDue, cur)}</span></div>}
-        {selCustomer && (prevDue > 0 || due > 0) && <div className="total-line" style={{ color: "#b91c1c", fontWeight: 800 }}><span>সব মিলিয়ে মোট বাকি হবে</span><span>{money(prevDue + due, cur)}</span></div>}
-        <div className="total-line"><span>পেমেন্ট</span><b>{payType === "ক্রেডিট" ? "📒 ক্রেডিট" : "💵 ক্যাশ"} · {pay}</b></div>
-        <div className="total-line"><span>জমা</span><span>{money(paidNum, cur)}</span></div>
-        <div className="total-line" style={{ fontWeight: 800, color: due > 0 ? "#b91c1c" : "#0b6e3f" }}><span>এই বিলে বাকি</span><span>{money(due, cur)}</span></div>
-        {change > 0 && <div className="total-line" style={{ color: "#0b6e3f", fontWeight: 700 }}><span>ফেরত দিতে হবে</span><span>{money(change, cur)}</span></div>}
-        <button className="btn" style={{ width: "100%", padding: 15, fontSize: 18, marginTop: 12 }} onClick={checkout} disabled={!lines.length}>✅ বিক্রি সম্পন্ন করুন</button>
       </div>
+      {weightItem && (() => {
+        const p = weightItem.p;
+        const grams = Number(weightItem.grams) || 0;
+        const qty = p.unit === "গ্রাম" ? grams : grams / 1000;
+        const amount = qty * effPrice(p);
+        const setGrams = (g) => setWeightItem({ p, grams: String(Math.max(0, Math.round(g))) });
+        return (
+          <Modal title={"⚖️ ওজন দিন — " + p.name} onClose={() => setWeightItem(null)}>
+            <div className="weight-display">
+              <div><span>ওজন</span><b>{grams ? bn((grams / 1000).toFixed(3).replace(/0+$/, "").replace(/\.$/, "")) + " কেজি" : "০ কেজি"}</b><small>{bn(grams)} গ্রাম</small></div>
+              <div><span>দাম {money(effPrice(p), cur)}/{p.unit}</span><b>{money(amount, cur)}</b><small>স্টক {fmtQty(p.stock)} {p.unit}</small></div>
+            </div>
+            <div className="weight-quick">
+              {[100, 200, 250, 500, 750, 1000, 1500, 2000, 5000].map((g) => (
+                <button key={g} onClick={() => setGrams(g)}>{g >= 1000 ? bn(g / 1000) + " কেজি" : bn(g) + " গ্রাম"}</button>
+              ))}
+            </div>
+            <div className="row">
+              <div><label>ওজন (গ্রামে লিখুন)</label><input autoFocus type="number" min="0" value={weightItem.grams} placeholder="যেমন: 750" onChange={(e) => setWeightItem({ p, grams: e.target.value })} /></div>
+              <div><label>অথবা টাকার পরিমাণ ({cur})</label>
+                <input type="number" min="0" placeholder="যেমন: 100"
+                  onChange={(e) => { const amt = Number(e.target.value) || 0; if (effPrice(p) > 0) setGrams(p.unit === "গ্রাম" ? amt / effPrice(p) : amt / effPrice(p) * 1000); }} /></div>
+            </div>
+            <div className="keypad">
+              {["1", "2", "3", "4", "5", "6", "7", "8", "9", "00", "0", "⌫"].map((k) => (
+                <button key={k} onClick={() => setWeightItem({ p, grams: k === "⌫" ? String(weightItem.grams).slice(0, -1) : String(weightItem.grams || "") + k })}>{k === "⌫" ? k : bn(k)}</button>
+              ))}
+            </div>
+            <div className="row">
+              <button className="btn checkout-btn" style={{ marginTop: 0 }} disabled={!grams}
+                onClick={() => { addQty(p, qty); setWeightItem(null); setQ(""); focusScan(); }}>🛒 কার্টে যোগ করুন — {money(amount, cur)}</button>
+              <button className="btn light" onClick={() => setWeightItem(null)}>বাতিল</button>
+            </div>
+          </Modal>
+        );
+      })()}
+      {custDisplay && (
+        <div className="cust-display" onClick={() => setCustDisplay(false)}>
+          <div className="cd-shop">{data.settings.logoImage ? <img src={data.settings.logoImage} alt="" /> : (data.settings.logo || "🛒")} {data.settings.shop}</div>
+          <div className="cd-lines">
+            {lines.slice(-6).map((l) => <div key={l.pid}><span>{l.p.name} × {fmtQty(l.qty)} {l.p.unit}</span><b>{money(l.lineTotal, cur)}</b></div>)}
+            {!lines.length && <div><span>স্বাগতম!</span></div>}
+          </div>
+          <div className="cd-total"><span>মোট</span><b>{money(total, cur)}</b></div>
+          {offerSavings > 0 && <div className="cd-save">🏷️ আপনার সাশ্রয় {money(offerSavings, cur)}</div>}
+          {change > 0 && <div className="cd-save">ফেরত {money(change, cur)}</div>}
+          <div className="cd-foot">বন্ধ করতে স্ক্রিনে চাপ দিন</div>
+        </div>
+      )}
       {customItem && (
         <Modal title="✏️ নিজের মতো করে আইটেম যোগ" onClose={() => setCustomItem(null)}>
           <div className="fgrid">
             <Field label="আইটেমের নাম *" full><input autoFocus value={customItem.name} onChange={(e) => setCustomItem({ ...customItem, name: e.target.value })} placeholder="যেকোনো নাম লিখুন" /></Field>
-            <Field label="পরিমাণ"><input type="number" min="0" value={customItem.qty} onChange={(e) => setCustomItem({ ...customItem, qty: e.target.value })} /></Field>
+            <Field label="পরিমাণ"><input type="number" min="0" step="any" value={customItem.qty} onChange={(e) => setCustomItem({ ...customItem, qty: e.target.value })} /></Field>
             <Field label="একক"><select value={customItem.unit} onChange={(e) => setCustomItem({ ...customItem, unit: e.target.value })}>{splitList(data.settings.units, ["পিস"]).map((u) => <option key={u}>{u}</option>)}</select></Field>
             <Field label={"বিক্রি দাম (" + cur + ")"}><input type="number" min="0" value={customItem.price} onChange={(e) => setCustomItem({ ...customItem, price: e.target.value })} /></Field>
             <Field label={"কেনা দাম (" + cur + ") — লাভ হিসাবের জন্য"}><input type="number" min="0" value={customItem.cost} onChange={(e) => setCustomItem({ ...customItem, cost: e.target.value })} /></Field>
@@ -636,31 +837,32 @@ function POS({ data, cur, update, toast }) {
               <select value={customItem.saveToStock ? "হ্যাঁ" : "না"} onChange={(e) => setCustomItem({ ...customItem, saveToStock: e.target.value === "হ্যাঁ" })}>
                 <option>হ্যাঁ</option><option>না</option></select></Field>
           </div>
-          <p className="muted">“স্টকে সেভ” হ্যাঁ হলে আইটেমটা পণ্যের তালিকায় যোগ হয়ে যাবে, পরে আবার ব্যবহার করতে পারবেন। না হলে শুধু এই বিলেই থাকবে।</p>
+          <p className="muted">“স্টকে সেভ” হ্যাঁ হলে আইটেমটা পণ্যের তালিকায় বারকোডসহ যোগ হয়ে যাবে। না হলে শুধু এই বিলেই থাকবে।</p>
           <div className="row">
             <button className="btn" onClick={() => {
               if (!customItem.name.trim()) { toast("আইটেমের নাম দিন"); return; }
-              const qty = Math.max(1, Number(customItem.qty) || 1);
+              const qty = Math.max(0.001, Number(customItem.qty) || 1);
               const price = Number(customItem.price) || 0, cost = Number(customItem.cost) || 0;
               if (customItem.saveToStock) {
-                const np = { id: uid("p"), name: customItem.name.trim(), cat: customItem.cat, barcode: "880" + Math.floor(100000000 + Math.random() * 900000000), cost, price, stock: qty, unit: customItem.unit, expiry: "2099-12-31", low: Number(data.settings.defaultLow) || 10, online: true, mrp: price, wholesale: price, hsn: "", brand: "", taxRate: "", extra: {} };
-                update((d) => { d.products.unshift(np); }, "✅ নতুন আইটেম স্টকে যোগ হয়েছে");
+                const np = { id: uid("p"), name: customItem.name.trim(), cat: customItem.cat, barcode: genBarcode(data.products, data.settings.barcodePrefix), plu: "", weighed: ["কেজি", "গ্রাম"].includes(customItem.unit), offerPrice: "", offerText: "", buyQty: "", freeQty: "", favourite: false, cost, price, stock: qty, unit: customItem.unit, expiry: "2099-12-31", low: Number(data.settings.defaultLow) || 10, online: true, mrp: price, wholesale: price, hsn: "", brand: "", taxRate: "", extra: {} };
+                update((d) => { d.products.unshift(np); }, "✅ নতুন আইটেম বারকোডসহ স্টকে যোগ হয়েছে");
                 setCart((c) => [...c, { pid: np.id, qty, price }]);
               } else {
                 setCart((c) => [...c, { pid: uid("custom"), custom: true, name: customItem.name.trim(), unit: customItem.unit, qty, price, cost }]);
                 toast("✅ আইটেম কার্টে যোগ হয়েছে");
               }
-              setCustomItem(null);
+              setCustomItem(null); focusScan();
             }}>➕ কার্টে যোগ করুন</button>
             <button className="btn light" onClick={() => setCustomItem(null)}>বাতিল</button>
           </div>
         </Modal>
       )}
-      {invoice && <InvoiceModal inv={invoice} data={data} cur={cur} onClose={() => setInvoice(null)} />}
+      {invoice && <InvoiceModal inv={invoice} data={data} cur={cur} onClose={() => { setInvoice(null); focusScan(); }} />}
       <SalesHistory data={data} cur={cur} update={update} toast={toast} />
     </div>
   );
 }
+
 
 // ইনভয়েস/কোটেশন/পারচেস বিলে কোম্পানির লোগো ও সব ডিটেইলস
 function CompanyHead({ s, title, titleEn }) {
@@ -717,7 +919,7 @@ function InvoiceModal({ inv, data, cur, onClose }) {
           {(inv.dueTerms || s.dueTerms) && <div><span>শর্ত:</span> <b>{inv.dueTerms || s.dueTerms}</b></div>}
           <div><span>পেমেন্ট:</span> <b>{payTypeOf(inv) === "ক্রেডিট" ? "📒 ক্রেডিট (বাকি)" : "💵 ক্যাশ"}</b></div>
           <div><span>মাধ্যম:</span> <b>{inv.pay}</b></div>
-          <div><span>মুদ্রা:</span> <b>{icur}</b></div>
+          <div><span>মুদ্রা:</span> <b>{icur}</b></div>{inv.counter ? <div><span>কাউন্টার:</span> <b>{bn(inv.counter)}{inv.cashier ? " · " + inv.cashier : ""}</b></div> : null}
         </div>
       </div>
       <table className="inv-table">
@@ -732,12 +934,12 @@ function InvoiceModal({ inv, data, cur, onClose }) {
         <tbody>
           {inv.items.map((i, k) => (
             <tr key={k}>
-              <td>{bn(k + 1)}</td><td><b>{i.name}</b>{i.custom ? <small className="muted"> (নিজের আইটেম)</small> : null}</td>
-              <td className="num">{bn(i.qty)}{s.qtyUnitSeparate ? "" : " " + unitOf(i)}</td>
+              <td>{bn(k + 1)}</td><td><b>{i.name}</b>{i.custom ? <small className="muted"> (নিজের আইটেম)</small> : null}{i.offerText ? <div><small style={{ color: "#b45309", fontWeight: 700 }}>🏷️ {i.offerText}</small></div> : null}{i.regularPrice > i.price ? <div><small className="muted">আগের দাম <s>{money(i.regularPrice, icur)}</s></small></div> : null}</td>
+              <td className="num">{fmtQty(i.qty)}{s.qtyUnitSeparate ? "" : " " + unitOf(i)}</td>
               {s.qtyUnitSeparate && <td>{unitOf(i)}</td>}
               <td className="num">{money(i.price, icur)}</td>
               <td className="num">{i.taxRate !== "" && i.taxRate != null ? bn(i.taxRate) + "%" : vatPct}</td>
-              <td className="num"><b>{money(i.qty * i.price, icur)}</b></td>
+              <td className="num"><b>{money(i.lineTotal ?? i.qty * i.price, icur)}</b></td>
             </tr>
           ))}
           <tr className="inv-total-row"><td></td><td><b>Total / মোট</b></td>
@@ -754,6 +956,7 @@ function InvoiceModal({ inv, data, cur, onClose }) {
         </div>
         <div className="inv-totals">
           <div className="total-line"><span>সাবটোটাল</span><span>{money(subtotal, icur)}</span></div>
+          {inv.offerSavings > 0 && <div className="total-line" style={{ color: "#b45309", fontWeight: 700 }}><span>🏷️ অফারে সাশ্রয়</span><span>{money(inv.offerSavings, icur)}</span></div>}
           <div className="total-line"><span>ডিসকাউন্ট</span><span>−{money(inv.discount || 0, icur)}</span></div>
           {inv.vat > 0 && <div className="total-line"><span>VAT / ভ্যাট</span><span>{money(inv.vat, icur)}</span></div>}
           <div className="total-line grand"><span>Total / সর্বমোট</span><span>{money(inv.total, icur)}</span></div>
@@ -825,6 +1028,8 @@ function Products({ data, cur, update, toast }) {
   const [cat, setCat] = useState("সব");
   const [edit, setEdit] = useState(null);
   const [labels, setLabels] = useState(null);
+  const [labelCopies, setLabelCopies] = useState(12);
+  const [labelSize, setLabelSize] = useState("price");
   const [adjust, setAdjust] = useState(null);
   const [onlyLow, setOnlyLow] = useState(false);
   const [pnl, setPnl] = useState(null);
@@ -872,7 +1077,7 @@ function Products({ data, cur, update, toast }) {
       }, `✅ ইমপোর্ট শেষ — নতুন ${bn(added)}টি, আপডেট ${bn(updated)}টি`);
     }).catch(() => toast("⚠️ ফাইল পড়া যায়নি"));
   };
-  const blank = { id: "", name: "", cat: settingCats[0] || "মুদি", barcode: "880" + Math.floor(100000000 + Math.random() * 900000000), cost: "", price: "", stock: "", unit: settingUnits[0] || "পিস", expiry: "", low: Number(data.settings.defaultLow) || 10, brand: "", hsn: "", mrp: "", wholesale: "", taxRate: "", online: true, extra: {}, newFieldName: "", newFieldValue: "" };
+  const blank = { id: "", name: "", cat: settingCats[0] || "মুদি", barcode: genBarcode(data.products, data.settings.barcodePrefix), plu: "", weighed: false, offerPrice: "", offerText: "", buyQty: "", freeQty: "", favourite: false, cost: "", price: "", stock: "", unit: settingUnits[0] || "পিস", expiry: "", low: Number(data.settings.defaultLow) || 10, brand: "", hsn: "", mrp: "", wholesale: "", taxRate: "", online: true, extra: {}, newFieldName: "", newFieldValue: "" };
   const saveAdjust = () => {
     const qty = Number(adjust.qty) || 0;
     if (!qty) { toast("কত বাড়বে/কমবে লিখুন (কমাতে মাইনাস দিন)"); return; }
@@ -887,7 +1092,9 @@ function Products({ data, cur, update, toast }) {
     if (!edit.name.trim()) { toast("পণ্যের নাম দিন"); return; }
     const extra = { ...(edit.extra || {}) };
     if (edit.newFieldName && edit.newFieldName.trim()) extra[edit.newFieldName.trim()] = edit.newFieldValue || "";
-    const p = { ...edit, extra, cost: Number(edit.cost) || 0, price: Number(edit.price) || 0, stock: Number(edit.stock) || 0, low: Number(edit.low) || 10, expiry: edit.expiry || "2099-12-31", mrp: Number(edit.mrp) || Number(edit.price) || 0, wholesale: Number(edit.wholesale) || Number(edit.price) || 0 };
+    const dup = data.products.find((x) => x.id !== edit.id && edit.barcode && String(x.barcode) === String(edit.barcode).trim());
+    if (dup) { toast("⚠️ এই বারকোড আগেই আছে: " + dup.name + " — নতুন বারকোড বানিয়ে নিন"); return; }
+    const p = { ...edit, extra, barcode: String(edit.barcode || "").trim() || genBarcode(data.products, data.settings.barcodePrefix), plu: String(edit.plu || "").trim(), weighed: !!edit.weighed, offerPrice: Number(edit.offerPrice) || "", offerText: edit.offerText || "", buyQty: Number(edit.buyQty) || "", freeQty: Number(edit.freeQty) || "", favourite: !!edit.favourite, cost: Number(edit.cost) || 0, price: Number(edit.price) || 0, stock: Number(edit.stock) || 0, low: Number(edit.low) || 10, expiry: edit.expiry || "2099-12-31", mrp: Number(edit.mrp) || Number(edit.price) || 0, wholesale: Number(edit.wholesale) || Number(edit.price) || 0 };
     delete p.newFieldName; delete p.newFieldValue;
     update((d) => {
       if (p.id) { const i = d.products.findIndex((x) => x.id === p.id); d.products[i] = p; }
@@ -903,6 +1110,7 @@ function Products({ data, cur, update, toast }) {
         <select style={{ width: 170, flex: "none" }} value={cat} onChange={(e) => setCat(e.target.value)}>{cats.map((c) => <option key={c}>{c}</option>)}</select>
         <button className="btn" onClick={() => setEdit(blank)}>➕ নিজের মতো আইটেম যোগ</button>
         <button className={"btn " + (onlyLow ? "gold" : "light")} onClick={() => setOnlyLow(!onlyLow)}>📉 কম স্টক ({bn(data.products.filter((x) => x.stock <= (x.low ?? 10)).length)})</button>
+        <button className="btn gold" onClick={() => { let n = 0; update((d) => { d.products.forEach((x) => { if (!x.barcode) { x.barcode = genBarcode(d.products, d.settings.barcodePrefix); n++; } }); }, n ? "🏷️ " + bn(n) + "টি পণ্যে নতুন বারকোড বসেছে" : "সব পণ্যেই বারকোড আছে"); }}>🏷️ বারকোড নেই এমন পণ্যে বানান</button>
         <button className="btn light" onClick={exportItems}>⬆️ এক্সপোর্ট</button>
         <button className="btn light" onClick={() => importRef.current && importRef.current.click()}>⬇️ ইমপোর্ট (CSV)</button>
         <input ref={importRef} type="file" accept=".csv,text/csv" style={{ display: "none" }} onChange={(e) => { importItems(e.target.files[0]); e.target.value = ""; }} />
@@ -913,9 +1121,9 @@ function Products({ data, cur, update, toast }) {
           const dl = daysTo(p.expiry);
           return (
             <tr key={p.id}>
-              <td><b>{p.name}</b>{p.brand ? <div className="muted">{p.brand}</div> : null}{p.online === false ? <div><span className="badge b-gray">অনলাইনে নেই</span></div> : null}</td><td><span className="badge b-gray">{p.cat}</span></td>
+              <td><b>{p.favourite ? "⭐ " : ""}{p.name}</b>{p.brand ? <div className="muted">{p.brand}</div> : null}<div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 3 }}>{isWeighed(p) && <span className="badge b-blue">⚖️ ওজন{p.plu ? " · PLU " + bn(p.plu) : ""}</span>}{effPrice(p) < p.price && <span className="badge b-amber">🏷️ অফার {money(effPrice(p), cur)}</span>}{Number(p.buyQty) > 0 && Number(p.freeQty) > 0 && <span className="badge b-green">{bn(p.buyQty)} কিনলে {bn(p.freeQty)} ফ্রি</span>}{p.online === false && <span className="badge b-gray">অনলাইনে নেই</span>}</div></td><td><span className="badge b-gray">{p.cat}</span></td>
               <td><Barcode code={p.barcode} h={26} /></td>
-              <td className="num">{money(p.cost, cur)}</td><td className="num"><b>{money(p.price, cur)}</b></td>
+              <td className="num">{money(p.cost, cur)}</td><td className="num"><b>{money(effPrice(p), cur)}</b>{effPrice(p) < p.price ? <div className="muted"><s>{money(p.price, cur)}</s></div> : null}</td>
               <td className="num">{money(p.price - p.cost, cur)}</td>
               <td className="num">{p.stock <= (p.low ?? 10) ? <span className="badge b-amber">{bn(p.stock)} {p.unit} ⚠️</span> : <span className="badge b-green">{bn(p.stock)} {p.unit}</span>}</td>
               <td>{dl < 0 ? <span className="badge b-red">মেয়াদ শেষ</span> : dl <= 30 ? <span className="badge b-amber">{bn(dl)} দিন</span> : bn(p.expiry)}</td>
@@ -935,7 +1143,14 @@ function Products({ data, cur, update, toast }) {
           <div className="fgrid">
             <Field label="পণ্যের নাম *" full><input value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} placeholder="যেমন: মিনিকেট চাল ৫ কেজি" /></Field>
             <Field label="শ্রেণি"><select value={edit.cat} onChange={(e) => setEdit({ ...edit, cat: e.target.value })}>{[...new Set([...settingCats, edit.cat])].map((c) => <option key={c}>{c}</option>)}</select></Field>
-            <Field label="বারকোড নম্বর"><input value={edit.barcode} onChange={(e) => setEdit({ ...edit, barcode: e.target.value })} /></Field>
+            <Field label="বারকোড নম্বর (EAN-13)"><div style={{ display: "flex", gap: 6 }}><input value={edit.barcode} onChange={(e) => setEdit({ ...edit, barcode: e.target.value })} placeholder="স্ক্যান করুন বা বানান" /><button type="button" className="btn gold sm" style={{ flex: "none" }} onClick={() => setEdit({ ...edit, barcode: genBarcode(data.products.filter((x) => x.id !== edit.id), data.settings.barcodePrefix) })}>🏷️ নতুন বানান</button></div>{edit.barcode && String(edit.barcode).length === 13 && !validEan13(edit.barcode) ? <small style={{ color: "#b91c1c", fontWeight: 700 }}>⚠️ চেক ডিজিট মিলছে না — স্ক্যানারে নাও পড়তে পারে</small> : edit.barcode && validEan13(edit.barcode) ? <small style={{ color: "#0b6e3f", fontWeight: 700 }}>✅ সঠিক EAN-13 বারকোড</small> : null}</Field>
+            <Field label="PLU নম্বর (ওজন/সবজির দ্রুত কোড)"><input value={edit.plu || ""} onChange={(e) => setEdit({ ...edit, plu: e.target.value.replace(/\D/g, "") })} placeholder="যেমন: 101 (আলু)" /></Field>
+            <Field label="⚖️ ওজন পণ্য? (কেজি/গ্রামে বিক্রি)"><select value={edit.weighed ? "হ্যাঁ" : "না"} onChange={(e) => setEdit({ ...edit, weighed: e.target.value === "হ্যাঁ", unit: e.target.value === "হ্যাঁ" && !["কেজি", "গ্রাম"].includes(edit.unit) ? "কেজি" : edit.unit })}><option>না</option><option>হ্যাঁ</option></select></Field>
+            <Field label="⭐ কাউন্টারে বেশি বিক্রি (উপরে থাকবে)?"><select value={edit.favourite ? "হ্যাঁ" : "না"} onChange={(e) => setEdit({ ...edit, favourite: e.target.value === "হ্যাঁ" })}><option>না</option><option>হ্যাঁ</option></select></Field>
+            <Field label={"🏷️ অফার দাম (" + cur + ") — ফাঁকা = অফার নেই"}><input type="number" min="0" value={edit.offerPrice ?? ""} onChange={(e) => setEdit({ ...edit, offerPrice: e.target.value })} placeholder="বিক্রি দামের চেয়ে কম" /></Field>
+            <Field label="অফারের লেখা (বিলে দেখাবে)"><input value={edit.offerText || ""} onChange={(e) => setEdit({ ...edit, offerText: e.target.value })} placeholder="যেমন: ঈদ অফার / আজকের অফার" /></Field>
+            <Field label="🎁 কয়টা কিনলে"><input type="number" min="0" value={edit.buyQty ?? ""} onChange={(e) => setEdit({ ...edit, buyQty: e.target.value })} placeholder="যেমন: 2" /></Field>
+            <Field label="🎁 কয়টা ফ্রি"><input type="number" min="0" value={edit.freeQty ?? ""} onChange={(e) => setEdit({ ...edit, freeQty: e.target.value })} placeholder="যেমন: 1" /></Field>
             <Field label={"কেনা দাম (" + cur + ")"}><input type="number" value={edit.cost} onChange={(e) => setEdit({ ...edit, cost: e.target.value })} /></Field>
             <Field label={"বিক্রি দাম (" + cur + ")"}><input type="number" value={edit.price} onChange={(e) => setEdit({ ...edit, price: e.target.value })} /></Field>
             <Field label="স্টক পরিমাণ"><input type="number" value={edit.stock} onChange={(e) => setEdit({ ...edit, stock: e.target.value })} /></Field>
@@ -975,21 +1190,52 @@ function Products({ data, cur, update, toast }) {
           <button className="btn light" style={{ marginTop: 12 }} onClick={() => setPnl(null)}>বন্ধ করুন</button>
         </Modal>); })()}
       {labels && (
-        <Modal title="🏷️ বারকোড লেবেল" onClose={() => setLabels(null)} wide>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(170px,1fr))", gap: 12 }}>
-            {[...Array(12)].map((_, i) => (
-              <div key={i} style={{ border: "1.5px dashed #9db8a4", borderRadius: 10, padding: 10, textAlign: "center" }}>
-                <b style={{ fontSize: 13.5 }}>{labels.name}</b>
-                <div style={{ color: "#0b6e3f", fontWeight: 800 }}>{money(labels.price, cur)}</div>
+        <Modal title={"🏷️ বারকোড লেবেল প্রিন্ট — " + labels.name} onClose={() => setLabels(null)} wide>
+          <div className="row" style={{ marginBottom: 12 }}>
+            <div><label>কয়টা লেবেল ছাপাবেন</label>
+              <select value={labelCopies} onChange={(e) => setLabelCopies(Number(e.target.value))}>
+                {[6, 12, 24, 30, 48].map((n) => <option key={n} value={n}>{bn(n)}টি</option>)}
+              </select></div>
+            <div><label>লেবেলের ধরন</label>
+              <select value={labelSize} onChange={(e) => setLabelSize(e.target.value)}>
+                <option value="price">দামের লেবেল (পণ্যের গায়ে)</option>
+                <option value="shelf">শেলফ লেবেল (বড় দাম)</option>
+                <option value="offer">অফার লেবেল (লাল ব্যানার)</option>
+              </select></div>
+          </div>
+          <div className={"label-sheet " + labelSize}>
+            {[...Array(labelCopies)].map((_, i) => (
+              <div key={i} className="price-label">
+                {labelSize === "offer" && <div className="label-offer-band">🏷️ অফার{effPrice(labels) < labels.price ? " " + bn(Math.round((1 - effPrice(labels) / labels.price) * 100)) + "% ছাড়" : ""}</div>}
+                <b>{labels.name}</b>
+                <div className="label-price">{money(effPrice(labels), cur)}{isWeighed(labels) ? <small> /{labels.unit}</small> : null}{effPrice(labels) < labels.price ? <s>{money(labels.price, cur)}</s> : null}</div>
+                {Number(labels.buyQty) > 0 && Number(labels.freeQty) > 0 && <div className="label-bundle">🎁 {bn(labels.buyQty)} কিনলে {bn(labels.freeQty)} ফ্রি</div>}
+                {labels.plu ? <div className="label-plu">PLU {bn(labels.plu)}</div> : null}
                 <Barcode code={labels.barcode} h={38} />
+                <div className="label-shop">{data.settings.shop}</div>
               </div>
             ))}
           </div>
-          <div id="print-area"><b>{labels.name}</b> — {money(labels.price, cur)}<br /><Barcode code={labels.barcode} /></div>
+          <div id="print-area">
+            <div className={"label-sheet " + labelSize}>
+              {[...Array(labelCopies)].map((_, i) => (
+                <div key={i} className="price-label">
+                  {labelSize === "offer" && <div className="label-offer-band">🏷️ অফার{effPrice(labels) < labels.price ? " " + bn(Math.round((1 - effPrice(labels) / labels.price) * 100)) + "% ছাড়" : ""}</div>}
+                  <b>{labels.name}</b>
+                  <div className="label-price">{money(effPrice(labels), cur)}{isWeighed(labels) ? <small> /{labels.unit}</small> : null}{effPrice(labels) < labels.price ? <s>{money(labels.price, cur)}</s> : null}</div>
+                  {Number(labels.buyQty) > 0 && Number(labels.freeQty) > 0 && <div className="label-bundle">🎁 {bn(labels.buyQty)} কিনলে {bn(labels.freeQty)} ফ্রি</div>}
+                  {labels.plu ? <div className="label-plu">PLU {bn(labels.plu)}</div> : null}
+                  <Barcode code={labels.barcode} h={38} />
+                  <div className="label-shop">{data.settings.shop}</div>
+                </div>
+              ))}
+            </div>
+          </div>
           <div className="row" style={{ marginTop: 14 }}>
-            <button className="btn" onClick={() => window.print()}>🖨️ লেবেল প্রিন্ট</button>
+            <button className="btn" onClick={() => window.print()}>🖨️ লেবেল প্রিন্ট / PDF</button>
             <button className="btn light" onClick={() => setLabels(null)}>বন্ধ করুন</button>
           </div>
+          <p className="muted" style={{ marginBottom: 0 }}>A4 কাগজে ছাপিয়ে কেটে পণ্য/শেলফে লাগান। বারকোড না থাকলে পণ্য সম্পাদনায় “🏷️ নতুন বানান” চাপুন।</p>
         </Modal>
       )}
       {adjust && (
@@ -2969,6 +3215,9 @@ function Settings({ data, update, toast, reload, dbInfo }) {
             {F("TRN নম্বর (Tax Invoice-এ যাবে)", "trn")}
             {F("মুদ্রার চিহ্ন", "currency")}
             {F("ভ্যাট % (POS ও কোটেশনে যোগ হবে)", "vat", { input: { type: "number" } })}
+            {F("কাউন্টার নম্বর (POS স্ক্রিনে দেখাবে)", "counterNo", { input: { type: "number" } })}
+            {F("ক্যাশিয়ারের নাম (বিলে যাবে)", "cashierName")}
+            {F("বারকোডের শুরু (প্রিফিক্স, যেমন 880)", "barcodePrefix")}
             {F("বিলের নিচের লেখা", "footer", { full: true })}
             {F("পেমেন্ট তথ্য (বিকাশ/নগদ/ব্যাংক — বিলে দেখাবে)", "paymentInfo", { full: true })}
             {F("বিলের শর্ত", "terms", { full: true })}

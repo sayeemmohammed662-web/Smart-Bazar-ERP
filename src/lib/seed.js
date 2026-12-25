@@ -28,8 +28,22 @@ export function seedState() {
     ["আলু ১ কেজি", "সবজি-ফল", "880100100122", 38, 50, 85, "কেজি", 20],
     ["পেঁয়াজ ১ কেজি", "সবজি-ফল", "880100100123", 78, 95, 70, "কেজি", 30],
     ["কলা ১ ডজন", "সবজি-ফল", "880100100124", 95, 120, 25, "ডজন", 4],
-  ].map(([name, cat, barcode, cost, price, stock, unit, exp]) => ({
+    ["টমেটো", "সবজি-ফল", "880100100125", 45, 65, 60, "কেজি", 7],
+    ["বেগুন", "সবজি-ফল", "880100100126", 40, 60, 45, "কেজি", 6],
+    ["কাঁচা মরিচ", "সবজি-ফল", "880100100127", 90, 140, 20, "কেজি", 5],
+    ["আদা", "সবজি-ফল", "880100100128", 150, 210, 30, "কেজি", 25],
+    ["রসুন", "সবজি-ফল", "880100100129", 160, 220, 28, "কেজি", 40],
+    ["আপেল", "সবজি-ফল", "880100100130", 210, 280, 35, "কেজি", 18],
+    ["কমলা", "সবজি-ফল", "880100100131", 140, 190, 40, "কেজি", 14],
+    ["শসা", "সবজি-ফল", "880100100132", 35, 55, 50, "কেজি", 6],
+  ].map(([name, cat, barcode, cost, price, stock, unit, exp], i) => ({
     id: id("p"), name, cat, barcode, cost, price, stock, unit, expiry: d(exp), low: 10,
+    weighed: (cat === "সবজি-ফল" || cat === "মাংস-মাছ") && unit === "কেজি",
+    plu: (cat === "সবজি-ফল" || cat === "মাংস-মাছ") && unit === "কেজি" ? String(101 + i) : "",
+    favourite: i < 6 || cat === "সবজি-ফল",
+    offerPrice: i === 3 ? 845 : i === 13 ? 72 : i === 21 ? 45 : "",
+    offerText: i === 3 || i === 13 || i === 21 ? "আজকের অফার" : "",
+    buyQty: i === 15 ? 2 : "", freeQty: i === 15 ? 1 : "",
   }));
   const P = (i) => products[i];
   const suppliers = [
@@ -137,7 +151,7 @@ export function seedState() {
       qtyUnitSeparate: false, taxInvoice: true, invNoPrefix: "INV-", invNoStart: 10001,
       invNoAuto: true, dueTerms: "পাওয়ার সাথে সাথে (Due on receipt)", dueDays: 0,
       storeEnabled: true, storeDesc: "ঘরে বসে অর্ডার করুন, WhatsApp-এ নিশ্চিত করা হবে।",
-      storeWhatsapp: "", deliveryCharge: 60, minOrder: 0, freeDeliveryOver: 1000,
+      storeWhatsapp: "", counterNo: 1, cashierName: "", barcodePrefix: "880", deliveryCharge: 60, minOrder: 0, freeDeliveryOver: 1000,
     },
     products, suppliers, customers, employees, sales, purchases, expenses, salaryPayments, payments,
     quotations, accounts, cashEntries, returns, stockMoves, orders, cheques,
