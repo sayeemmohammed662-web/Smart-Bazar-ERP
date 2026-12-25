@@ -52,10 +52,10 @@ export function seedState() {
     { id: id("e"), name: "সুমন আলী", role: "গুদাম ও ডেলিভারি", phone: "01633000004", salary: 14000, joined: d(-180) },
   ];
   const mkSale = (off, cust, items, pay, paidRatio = 1) => {
-    const lines = items.map(([pi, qty]) => ({ pid: P(pi).id, name: P(pi).name, qty, price: P(pi).price, cost: P(pi).cost }));
+    const lines = items.map(([pi, qty]) => ({ pid: P(pi).id, name: P(pi).name, unit: P(pi).unit, qty, price: P(pi).price, cost: P(pi).cost }));
     const total = lines.reduce((a, l) => a + l.qty * l.price, 0);
     const paid = Math.round(total * paidRatio);
-    return { id: id("inv"), no: "INV-" + (1000 + n), date: d(off), customerId: cust ? cust.id : "", customer: cust ? cust.name : "সাধারণ ক্রেতা", items: lines, discount: 0, total, paid, due: total - paid, pay };
+    return { id: id("inv"), no: "INV-" + (1000 + n), date: d(off), customerId: cust ? cust.id : "", customer: cust ? cust.name : "সাধারণ ক্রেতা", customerPhone: cust ? cust.phone : "", customerAddress: cust ? cust.address : "", items: lines, subtotal: total, discount: 0, vat: 0, total, paid, due: total - paid, payType: total - paid > 0 ? "ক্রেডিট" : "ক্যাশ", pay };
   };
   const sales = [
     mkSale(0, customers[0], [[0, 1], [3, 1], [8, 2]], "নগদ"),
@@ -70,10 +70,10 @@ export function seedState() {
     mkSale(-6, customers[0], [[16, 1], [18, 2], [13, 2]], "নগদ"),
   ];
   const purchases = [
-    { id: id("pur"), no: "PUR-1001", date: d(-2), supplierId: suppliers[0].id, supplier: suppliers[0].name, items: [{ pid: P(0).id, name: P(0).name, unit: P(0).unit, qty: 30, cost: 340, total: 10200 }, { pid: P(3).id, name: P(3).name, unit: P(3).unit, qty: 20, cost: 820, total: 16400 }], total: 26600, paid: 15000, due: 11600, prevDue: 6900, dueAfter: 18500 },
-    { id: id("pur"), no: "PUR-1002", date: d(-4), supplierId: suppliers[1].id, supplier: suppliers[1].name, items: [{ pid: P(11).id, name: P(11).name, unit: P(11).unit, qty: 24, cost: 195, total: 4680 }, { pid: P(13).id, name: P(13).name, unit: P(13).unit, qty: 50, cost: 68, total: 3400 }], total: 8080, paid: 8080, due: 0, prevDue: 7200, dueAfter: 7200 },
-    { id: id("pur"), no: "PUR-1003", date: d(-1), supplierId: suppliers[2].id, supplier: suppliers[2].name, items: [{ pid: P(8).id, name: P(8).name, unit: P(8).unit, qty: 40, cost: 132, total: 5280 }, { pid: P(9).id, name: P(9).name, unit: P(9).unit, qty: 30, cost: 82, total: 2460 }], total: 7740, paid: 7740, due: 0, prevDue: 0, dueAfter: 0 },
-    { id: id("pur"), no: "PUR-1004", date: d(-3), supplierId: suppliers[3].id, supplier: suppliers[3].name, items: [{ pid: P(16).id, name: P(16).name, unit: P(16).unit, qty: 20, cost: 215, total: 4300 }], total: 4300, paid: 0, due: 4300, prevDue: 0, dueAfter: 4300 },
+    { id: id("pur"), no: "PUR-1001", date: d(-2), supplierId: suppliers[0].id, supplier: suppliers[0].name, items: [{ pid: P(0).id, name: P(0).name, unit: P(0).unit, qty: 30, cost: 340, total: 10200 }, { pid: P(3).id, name: P(3).name, unit: P(3).unit, qty: 20, cost: 820, total: 16400 }], subtotal: 26600, discount: 0, total: 26600, paid: 15000, due: 11600, prevDue: 6900, dueAfter: 18500, payType: "ক্রেডিট", payMethod: "ব্যাংক", supplierPhone: suppliers[0].phone, supplierAddress: suppliers[0].address },
+    { id: id("pur"), no: "PUR-1002", date: d(-4), supplierId: suppliers[1].id, supplier: suppliers[1].name, items: [{ pid: P(11).id, name: P(11).name, unit: P(11).unit, qty: 24, cost: 195, total: 4680 }, { pid: P(13).id, name: P(13).name, unit: P(13).unit, qty: 50, cost: 68, total: 3400 }], subtotal: 8080, discount: 0, total: 8080, paid: 8080, due: 0, prevDue: 7200, dueAfter: 7200, payType: "ক্যাশ", payMethod: "নগদ", supplierPhone: suppliers[1].phone, supplierAddress: suppliers[1].address },
+    { id: id("pur"), no: "PUR-1003", date: d(-1), supplierId: suppliers[2].id, supplier: suppliers[2].name, items: [{ pid: P(8).id, name: P(8).name, unit: P(8).unit, qty: 40, cost: 132, total: 5280 }, { pid: P(9).id, name: P(9).name, unit: P(9).unit, qty: 30, cost: 82, total: 2460 }], subtotal: 7740, discount: 0, total: 7740, paid: 7740, due: 0, prevDue: 0, dueAfter: 0, payType: "ক্যাশ", payMethod: "নগদ", supplierPhone: suppliers[2].phone, supplierAddress: suppliers[2].address },
+    { id: id("pur"), no: "PUR-1004", date: d(-3), supplierId: suppliers[3].id, supplier: suppliers[3].name, items: [{ pid: P(16).id, name: P(16).name, unit: P(16).unit, qty: 20, cost: 215, total: 4300 }], subtotal: 4300, discount: 0, total: 4300, paid: 0, due: 4300, prevDue: 0, dueAfter: 4300, payType: "ক্রেডিট", payMethod: "নগদ", supplierPhone: suppliers[3].phone, supplierAddress: suppliers[3].address },
   ];
   const expenses = [
     { id: id("x"), date: d(0), cat: "পরিবহন", note: "পণ্য আনার ভ্যান ভাড়া", amount: 650 },
@@ -115,7 +115,7 @@ export function seedState() {
     settings: {
       shop: "স্মার্ট বাজার", tagline: "সুপার মার্কেট", address: "মেখল বাজার, হাটহাজারী, চট্টগ্রাম",
       phone: "01700-000000", email: "", website: "", license: "", currency: "৳", vat: 0,
-      footer: "ধন্যবাদ! আবার আসবেন।", theme: "green", logo: "🛒",
+      footer: "ধন্যবাদ! আবার আসবেন।", theme: "green", logo: "🛒", logoImage: "",
       paymentInfo: "বিকাশ/নগদ: 01700-000000", terms: "বিক্রিত পণ্য ৭ দিনের মধ্যে ফেরতযোগ্য (রসিদসহ)।",
       quoteTerms: "কোটেশনের দাম মেয়াদ পর্যন্ত প্রযোজ্য। ডেলিভারি চার্জ আলাদা হতে পারে।",
       defaultLow: 10, pointsRate: 100,

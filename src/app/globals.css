@@ -157,3 +157,19 @@ tr:hover td{background:#f7fbf7}.num{text-align:right;white-space:nowrap}th.num{t
 .quick-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:14px}
 .quick-actions button{border:0;border-radius:16px;padding:18px 12px;font-size:16px;font-weight:800;color:#fff;background:linear-gradient(130deg,var(--pri),var(--pri2));box-shadow:0 6px 16px #0002}
 .quick-actions button span{display:block;font-size:26px;margin-bottom:5px}
+
+/* কোম্পানির লোগো ও ক্যাশ/ক্রেডিট */
+.logo img{width:100%;height:100%;object-fit:contain;border-radius:14px;background:#fff}
+.inv-company{display:flex;gap:16px;align-items:flex-start}
+.inv-logo{width:84px;height:84px;flex:none;border-radius:16px;background:#fff;display:flex;align-items:center;justify-content:center;font-size:46px;overflow:hidden}
+.inv-logo img{width:100%;height:100%;object-fit:contain}
+.pay-toggle{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:6px 0 12px}
+.pay-toggle button{border:2px solid #c8d8c8;background:#fff;border-radius:14px;padding:13px 10px;font-size:16.5px;font-weight:800;color:#3c5a45;line-height:1.35}
+.pay-toggle button small{font-weight:600;font-size:12.5px;color:#6b8574}
+.pay-toggle button.on.cash{border-color:#16a34a;background:#dcfce7;color:#14532d}
+.pay-toggle button.on.credit{border-color:#d97706;background:#fef3c7;color:#92400e}
+.logo-upload{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.logo-preview{width:76px;height:76px;border:1.5px dashed #9db8a4;border-radius:14px;display:flex;align-items:center;justify-content:center;font-size:38px;background:#fff;overflow:hidden;flex:none}
+.logo-preview img{width:100%;height:100%;object-fit:contain}
+@media(max-width:560px){.pay-toggle{grid-template-columns:1fr}.inv-logo{width:62px;height:62px}}
+@media print{.inv-logo{-webkit-print-color-adjust:exact;print-color-adjust:exact}}

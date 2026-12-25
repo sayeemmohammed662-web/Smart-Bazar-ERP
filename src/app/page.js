@@ -26,7 +26,7 @@ function normalize(d) {
   if (!d || typeof d !== "object") return d;
   d.settings = {
     shop: "স্মার্ট বাজার", tagline: "সুপার মার্কেট", address: "", phone: "", email: "", website: "",
-    license: "", currency: "৳", vat: 0, footer: "ধন্যবাদ! আবার আসবেন।", theme: "green", logo: "🛒",
+    license: "", currency: "৳", vat: 0, footer: "ধন্যবাদ! আবার আসবেন।", theme: "green", logo: "🛒", logoImage: "",
     paymentInfo: "", terms: "", quoteTerms: "", defaultLow: 10, pointsRate: 100,
     categories: CATS.join(", "), units: "পিস, কেজি, গ্রাম, লিটার, প্যাকেট, বোতল, ডজন, বক্স, জার",
     expCats: EXP_CATS.join(", "), ...(d.settings || {}),
@@ -130,7 +130,7 @@ export default function Home() {
   return (
     <div className={"app theme-" + (data.settings.theme || "green")}>
       <header className="top">
-        <div className="logo">{data.settings.logo || "🛒"}</div>
+        <div className="logo">{data.settings.logoImage ? <img src={data.settings.logoImage} alt="লোগো" /> : (data.settings.logo || "🛒")}</div>
         <div>
           <h1>{data.settings.shop}</h1>
           <div className="sub">{data.settings.tagline} · {data.settings.address} · {bn(data.settings.phone)}</div>
@@ -304,7 +304,10 @@ function POS({ data, cur, update, toast }) {
   const [customerId, setCustomerId] = useState("");
   const [discount, setDiscount] = useState(0);
   const [pay, setPay] = useState("নগদ");
+  const [payType, setPayType] = useState("ক্যাশ"); // ক্যাশ = পুরো টাকা এখনই, ক্রেডিট = বাকি থাকবে
   const [paid, setPaid] = useState("");
+  const [invDate, setInvDate] = useState(today());
+  const [guest, setGuest] = useState({ name: "", phone: "", address: "" });
   const [invoice, setInvoice] = useState(null);
   const [showSug, setShowSug] = useState(false);
   const [hi, setHi] = useState(0);
@@ -321,19 +324,23 @@ function POS({ data, cur, update, toast }) {
     : [];
   const selCustomer = data.customers.find((c) => c.id === customerId);
   const prevDue = selCustomer ? (selCustomer.due || 0) : 0;
-  const lines = cart.map((c) => ({ ...c, p: data.products.find((p) => p.id === c.pid) })).filter((l) => l.p);
-  const subtotal = lines.reduce((a, l) => a + l.qty * l.p.price, 0);
-  const vatAmt = Math.round((subtotal - discount) * (data.settings.vat || 0) / 100);
-  const total = Math.max(0, subtotal - discount + vatAmt);
-  const paidNum = paid === "" ? total : Number(paid) || 0;
+  const lines = cart.map((c) => ({ ...c, p: data.products.find((p) => p.id === c.pid) }))
+    .filter((l) => l.p).map((l) => ({ ...l, price: l.price ?? l.p.price }));
+  const subtotal = lines.reduce((a, l) => a + l.qty * l.price, 0);
+  const discountNum = Math.min(Math.max(0, Number(discount) || 0), subtotal);
+  const vatAmt = Math.round((subtotal - discountNum) * (data.settings.vat || 0) / 100);
+  const total = Math.max(0, subtotal - discountNum + vatAmt);
+  // ক্যাশ: পুরো টাকা জমা, বাকি ০। ক্রেডিট: যত জমা দিলেন বাদে বাকিটা কাস্টমারের খাতায়
+  const paidNum = payType === "ক্যাশ" ? total : Math.min(Math.max(0, Number(paid) || 0), total);
   const due = Math.max(0, total - paidNum);
+  const change = payType === "ক্যাশ" && paid !== "" ? Math.max(0, (Number(paid) || 0) - total) : 0;
 
   const add = (p) => {
     if (p.stock <= 0) { toast("⚠️ স্টক শেষ: " + p.name); return; }
     setCart((c) => {
       const ex = c.find((x) => x.pid === p.id);
       if (ex) return c.map((x) => x.pid === p.id ? { ...x, qty: Math.min(x.qty + 1, p.stock) } : x);
-      return [...c, { pid: p.id, qty: 1 }];
+      return [...c, { pid: p.id, qty: 1, price: p.price }];
     });
   };
   const pickSuggestion = (p) => { add(p); setQ(""); setShowSug(false); setHi(0); toast("যোগ হয়েছে: " + p.name); if (scanRef.current) scanRef.current.focus(); };
@@ -374,17 +381,17 @@ function POS({ data, cur, update, toast }) {
 
   const checkout = () => {
     if (!lines.length) { toast("আগে পণ্য যোগ করুন"); return; }
-    if (due > 0 && !customerId) { toast("⚠️ বাকি রাখতে কাস্টমার বেছে নিন"); return; }
+    if (payType === "ক্রেডিট" && !customerId) { toast("⚠️ ক্রেডিট (বাকি) দিতে আগে কাস্টমার বেছে নিন"); return; }
     const cust = data.customers.find((c) => c.id === customerId);
     const inv = {
-      id: uid("inv"), no: "INV-" + (10000 + data.sales.length + 1), date: today(),
-      customerId, customer: cust ? cust.name : "সাধারণ ক্রেতা",
-      customerPhone: cust ? cust.phone : "", customerAddress: cust ? cust.address : "",
-      items: lines.map((l) => ({ pid: l.p.id, name: l.p.name, qty: l.qty, unit: l.p.unit, price: l.p.price, cost: l.p.cost })),
-      subtotal, discount: Number(discount) || 0, vat: vatAmt, total, paid: paidNum, due,
+      id: uid("inv"), no: "INV-" + (10000 + data.sales.length + 1), date: invDate || today(),
+      customerId, customer: cust ? cust.name : (guest.name.trim() || "সাধারণ ক্রেতা"),
+      customerPhone: cust ? cust.phone : guest.phone, customerAddress: cust ? cust.address : guest.address,
+      items: lines.map((l) => ({ pid: l.p.id, name: l.p.name, qty: l.qty, unit: l.p.unit, price: l.price, cost: l.p.cost })),
+      subtotal, discount: discountNum, vat: vatAmt, total, paid: paidNum, due,
       prevDue: cust ? (cust.due || 0) : 0,
       totalDueAfter: cust ? (cust.due || 0) + due : due,
-      pay: due > 0 && paidNum === 0 ? "বাকি" : pay,
+      payType, pay: payType === "ক্রেডিট" && paidNum === 0 ? "বাকি" : pay,
     };
     update((d) => {
       lines.forEach((l) => { const p = d.products.find((x) => x.id === l.p.id); if (p) p.stock = Math.max(0, p.stock - l.qty); logStock(d, l.p.id, l.p.name, -l.qty, "বিক্রি", inv.no); });
@@ -393,7 +400,7 @@ function POS({ data, cur, update, toast }) {
       d.sales.unshift(inv);
     }, "✅ বিক্রি সম্পন্ন — " + money(total, cur));
     setInvoice(inv);
-    setCart([]); setDiscount(0); setPaid(""); setCustomerId("");
+    setCart([]); setDiscount(0); setPaid(""); setCustomerId(""); setPayType("ক্যাশ"); setGuest({ name: "", phone: "", address: "" }); setInvDate(today());
   };
 
   return (
@@ -443,17 +450,28 @@ function POS({ data, cur, update, toast }) {
         {!lines.length && <div className="empty">বাঁ দিক থেকে পণ্যে চাপ দিন</div>}
         {lines.map((l) => (
           <div key={l.pid} style={{ display: "flex", gap: 8, alignItems: "center", padding: "8px 0", borderTop: "1px solid #edf3ed" }}>
-            <div style={{ flex: 1 }}><b style={{ fontSize: 14.5 }}>{l.p.name}</b><div className="muted">{money(l.p.price, cur)} × {bn(l.qty)}</div></div>
+            <div style={{ flex: 1 }}><b style={{ fontSize: 14.5 }}>{l.p.name}</b>
+              <div className="muted" style={{ display: "flex", alignItems: "center", gap: 5 }}>দাম {cur}
+                <input type="number" min="0" value={l.price} style={{ width: 84, padding: "3px 7px" }}
+                  onChange={(e) => setCart(cart.map((x) => x.pid === l.pid ? { ...x, price: Number(e.target.value) || 0 } : x))} />
+                × {bn(l.qty)} {l.p.unit}</div></div>
             <span className="qty">
               <button onClick={() => setCart(cart.map((x) => x.pid === l.pid ? { ...x, qty: x.qty - 1 } : x).filter((x) => x.qty > 0))}>−</button>
               <input value={bn(l.qty)} onChange={(e) => { const v = parseInt(e.target.value.replace(/[০-৯]/g, (d) => "০১২৩৪৫৬৭৮৯".indexOf(d))) || 0; setCart(cart.map((x) => x.pid === l.pid ? { ...x, qty: Math.min(v, l.p.stock) } : x).filter((x) => x.qty > 0)); }} />
               <button onClick={() => add(l.p)}>+</button>
             </span>
-            <b style={{ width: 82, textAlign: "right" }}>{money(l.qty * l.p.price, cur)}</b>
+            <b style={{ width: 82, textAlign: "right" }}>{money(l.qty * l.price, cur)}</b>
+            <button className="icon-btn" title="আইটেম বাদ দিন" onClick={() => setCart(cart.filter((x) => x.pid !== l.pid))}>🗑️</button>
           </div>
         ))}
+        <button className="btn light" style={{ width: "100%", marginTop: 12 }}
+          onClick={() => { if (scanRef.current) { scanRef.current.focus(); scanRef.current.scrollIntoView({ behavior: "smooth", block: "center" }); } }}>
+          ➕ একটার পর একটা আইটেম যোগ করুন</button>
+        <div className="row" style={{ marginTop: 12 }}>
+          <div><label>ইনভয়েসের তারিখ</label><input type="date" value={invDate} onChange={(e) => setInvDate(e.target.value)} /></div>
+        </div>
         <div style={{ marginTop: 12 }}>
-          <label>কাস্টমার (বাকির জন্য জরুরি)</label>
+          <label>কাস্টমার (ক্রেডিট/বাকির জন্য জরুরি)</label>
           <select value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
             <option value="">সাধারণ ক্রেতা</option>
             {data.customers.map((c) => <option key={c.id} value={c.id}>{c.name} — আগের বাকি {money(c.due, cur)}</option>)}
@@ -465,23 +483,38 @@ function POS({ data, cur, update, toast }) {
               <span>সব মিলিয়ে মোট বাকি: <b>{money(prevDue + due, cur)}</b></span>
             </div>
           )}
+          {!customerId && (
+            <div className="fgrid" style={{ marginTop: 10 }}>
+              <Field label="কাস্টমারের নাম (ইনভয়েসে যাবে)"><input value={guest.name} onChange={(e) => setGuest({ ...guest, name: e.target.value })} placeholder="সাধারণ ক্রেতা" /></Field>
+              <Field label="মোবাইল"><input value={guest.phone} onChange={(e) => setGuest({ ...guest, phone: e.target.value })} /></Field>
+              <Field label="ঠিকানা" full><input value={guest.address} onChange={(e) => setGuest({ ...guest, address: e.target.value })} /></Field>
+            </div>
+          )}
         </div>
         <div className="row" style={{ marginTop: 10 }}>
-          <div><label>ছাড় ({cur})</label><input type="number" value={discount} onChange={(e) => setDiscount(e.target.value)} /></div>
+          <div><label>ডিসকাউন্ট ({cur})</label><input type="number" value={discount} onChange={(e) => setDiscount(e.target.value)} /></div>
           <div><label>পেমেন্ট মাধ্যম</label>
             <select value={pay} onChange={(e) => setPay(e.target.value)}>
               {["নগদ", "বিকাশ", "নগদ (মোবাইল)", "রকেট", "কার্ড", "ব্যাংক"].map((x) => <option key={x}>{x}</option>)}
             </select></div>
-          <div><label>জমা দিলেন ({cur})</label><input type="number" value={paid} placeholder={String(total)} onChange={(e) => setPaid(e.target.value)} /></div>
+          <div><label>{payType === "ক্যাশ" ? "ক্রেতা দিলেন (" + cur + ") — ফেরত হিসাবের জন্য" : "এখন জমা দিলেন (" + cur + ")"}</label>
+            <input type="number" min="0" value={paid} placeholder={String(total)} onChange={(e) => setPaid(e.target.value)} /></div>
+        </div>
+        <label style={{ marginTop: 12 }}>পেমেন্টের ধরন</label>
+        <div className="pay-toggle">
+          <button type="button" className={payType === "ক্যাশ" ? "on cash" : ""} onClick={() => { setPayType("ক্যাশ"); setPaid(""); }}>💵 ক্যাশ পেমেন্ট<br /><small>পুরো টাকা এখনই, বাকি থাকবে না</small></button>
+          <button type="button" className={payType === "ক্রেডিট" ? "on credit" : ""} onClick={() => { setPayType("ক্রেডিট"); setPaid(""); }}>📒 ক্রেডিট (বাকি)<br /><small>বাকি টাকা কাস্টমারের খাতায় যাবে</small></button>
         </div>
         <div className="total-line"><span>সাবটোটাল</span><span>{money(subtotal, cur)}</span></div>
-        {discount > 0 && <div className="total-line"><span>ছাড়</span><span>−{money(discount, cur)}</span></div>}
+        <div className="total-line"><span>ডিসকাউন্ট</span><span>−{money(discountNum, cur)}</span></div>
         {vatAmt > 0 && <div className="total-line"><span>ভ্যাট ({bn(data.settings.vat)}%)</span><span>{money(vatAmt, cur)}</span></div>}
         <div className="total-line grand"><span>মোট</span><span>{money(total, cur)}</span></div>
-        {due > 0 && <div className="total-line" style={{ color: "#d97706", fontWeight: 700 }}><span>এই বিলে বাকি থাকবে</span><span>{money(due, cur)}</span></div>}
         {selCustomer && prevDue > 0 && <div className="total-line" style={{ color: "#92400e" }}><span>কাস্টমারের আগের বাকি</span><span>{money(prevDue, cur)}</span></div>}
         {selCustomer && (prevDue > 0 || due > 0) && <div className="total-line" style={{ color: "#b91c1c", fontWeight: 800 }}><span>সব মিলিয়ে মোট বাকি হবে</span><span>{money(prevDue + due, cur)}</span></div>}
-        {paidNum > total && <div className="total-line" style={{ color: "#0b6e3f", fontWeight: 700 }}><span>ফেরত দিতে হবে</span><span>{money(paidNum - total, cur)}</span></div>}
+        <div className="total-line"><span>পেমেন্ট</span><b>{payType === "ক্রেডিট" ? "📒 ক্রেডিট" : "💵 ক্যাশ"} · {pay}</b></div>
+        <div className="total-line"><span>জমা</span><span>{money(paidNum, cur)}</span></div>
+        <div className="total-line" style={{ fontWeight: 800, color: due > 0 ? "#b91c1c" : "#0b6e3f" }}><span>এই বিলে বাকি</span><span>{money(due, cur)}</span></div>
+        {change > 0 && <div className="total-line" style={{ color: "#0b6e3f", fontWeight: 700 }}><span>ফেরত দিতে হবে</span><span>{money(change, cur)}</span></div>}
         <button className="btn" style={{ width: "100%", padding: 15, fontSize: 18, marginTop: 12 }} onClick={checkout} disabled={!lines.length}>✅ বিক্রি সম্পন্ন করুন</button>
       </div>
       {invoice && <InvoiceModal inv={invoice} data={data} cur={cur} onClose={() => setInvoice(null)} />}
@@ -489,6 +522,27 @@ function POS({ data, cur, update, toast }) {
     </div>
   );
 }
+
+// ইনভয়েস/কোটেশন/পারচেস বিলে কোম্পানির লোগো ও সব ডিটেইলস
+function CompanyHead({ s, title, titleEn }) {
+  return (
+    <div className="inv-head">
+      <div className="inv-company">
+        <div className="inv-logo">{s.logoImage ? <img src={s.logoImage} alt="কোম্পানির লোগো" /> : (s.logo || "🛒")}</div>
+        <div>
+          <div className="inv-shop">{s.shop}</div>
+          {s.tagline && <div className="inv-sub">{s.tagline}</div>}
+          {s.address && <div className="inv-sub">ঠিকানা: {s.address}</div>}
+          {(s.phone || s.email) && <div className="inv-sub">{s.phone ? "মোবাইল: " + bn(s.phone) : ""}{s.phone && s.email ? " · " : ""}{s.email || ""}</div>}
+          {s.website && <div className="inv-sub">{s.website}</div>}
+          {s.license && <div className="inv-sub">ট্রেড লাইসেন্স / TIN: {bn(s.license)}</div>}
+        </div>
+      </div>
+      <div className="inv-badge"><div className="inv-title">{title}</div><div>{titleEn}</div></div>
+    </div>
+  );
+}
+const payTypeOf = (x) => x.payType || ((Number(x.due) || 0) > 0 ? "ক্রেডিট" : "ক্যাশ");
 
 function InvoiceModal({ inv, data, cur, onClose }) {
   const s = data.settings;
@@ -500,19 +554,7 @@ function InvoiceModal({ inv, data, cur, onClose }) {
   const unitOf = (i) => i.unit || data.products.find((x) => x.id === i.pid)?.unit || "পিস";
   const body = (
     <div className="invoice a4">
-      <div className="inv-head">
-        <div>
-          <div className="inv-shop">{s.logo || "🛒"} {s.shop}</div>
-          <div className="inv-sub">{s.tagline}</div>
-          <div className="inv-sub">{s.address}</div>
-          <div className="inv-sub">মোবাইল: {bn(s.phone)}{s.email ? " · " + s.email : ""}</div>
-          {s.license && <div className="inv-sub">ট্রেড লাইসেন্স / TIN: {bn(s.license)}</div>}
-        </div>
-        <div className="inv-badge">
-          <div className="inv-title">ইনভয়েস</div>
-          <div>INVOICE</div>
-        </div>
-      </div>
+      <CompanyHead s={s} title="ইনভয়েস" titleEn="INVOICE" />
       <div className="inv-meta">
         <div className="inv-cust">
           <div className="inv-label">ক্রেতা / কাস্টমার</div>
@@ -523,7 +565,8 @@ function InvoiceModal({ inv, data, cur, onClose }) {
         <div className="inv-no">
           <div><span>বিল নং:</span> <b>{bn(inv.no)}</b></div>
           <div><span>তারিখ:</span> <b>{bn(inv.date)}</b></div>
-          <div><span>পেমেন্ট:</span> <b>{inv.pay}</b></div>
+          <div><span>পেমেন্ট:</span> <b>{payTypeOf(inv) === "ক্রেডিট" ? "📒 ক্রেডিট (বাকি)" : "💵 ক্যাশ"}</b></div>
+          <div><span>মাধ্যম:</span> <b>{inv.pay}</b></div>
         </div>
       </div>
       <table className="inv-table">
@@ -552,9 +595,10 @@ function InvoiceModal({ inv, data, cur, onClose }) {
         </div>
         <div className="inv-totals">
           <div className="total-line"><span>সাবটোটাল</span><span>{money(subtotal, cur)}</span></div>
-          {inv.discount > 0 && <div className="total-line"><span>ছাড়</span><span>−{money(inv.discount, cur)}</span></div>}
+          <div className="total-line"><span>ডিসকাউন্ট</span><span>−{money(inv.discount || 0, cur)}</span></div>
           {inv.vat > 0 && <div className="total-line"><span>ভ্যাট</span><span>{money(inv.vat, cur)}</span></div>}
           <div className="total-line grand"><span>সর্বমোট</span><span>{money(inv.total, cur)}</span></div>
+          <div className="total-line"><span>পেমেন্টের ধরন</span><b>{payTypeOf(inv) === "ক্রেডিট" ? "📒 ক্রেডিট (বাকি)" : "💵 ক্যাশ পেমেন্ট"}</b></div>
           <div className="total-line"><span>জমা দিলেন ({inv.pay})</span><span>{money(inv.paid, cur)}</span></div>
           <div className="total-line"><span>এই বিলে বাকি</span><span>{money(inv.due || 0, cur)}</span></div>
           <div className="total-line inv-prev"><span>আগের বাকি</span><span>{money(prevDue, cur)}</span></div>
@@ -743,6 +787,7 @@ function Purchase({ data, cur, update, toast }) {
   const [filterSup, setFilterSup] = useState("all");
   const [query, setQuery] = useState("");
   const [detailSup, setDetailSup] = useState(null);
+  const [viewPur, setViewPur] = useState(null);
   const blankSup = { id: "", name: "", phone: "", address: "", due: 0 };
   const purchases = data.purchases || [];
   const payments = data.payments || [];
@@ -784,13 +829,17 @@ function Purchase({ data, cur, update, toast }) {
     if (!data.products.length) { toast("আগে পণ্য যোগ করুন"); return; }
     setBuy({
       supplierId: sup?.id || data.suppliers[0].id, date: today(), note: "", paid: "",
+      discount: 0, payType: "ক্যাশ", payMethod: "নগদ",
       items: [{ pid: data.products[0].id, qty: 10, cost: data.products[0].cost || 0 }],
     });
   };
   const buySup = buy ? data.suppliers.find((s) => s.id === buy.supplierId) : null;
-  const buyTotal = buy ? buy.items.reduce((a, i) => a + (Number(i.qty) || 0) * (Number(i.cost) || 0), 0) : 0;
+  const buySubtotal = buy ? buy.items.reduce((a, i) => a + (Number(i.qty) || 0) * (Number(i.cost) || 0), 0) : 0;
+  const buyDiscount = buy ? Math.min(Math.max(0, Number(buy.discount) || 0), buySubtotal) : 0;
+  const buyTotal = buySubtotal - buyDiscount;
   const buyQty = buy ? buy.items.reduce((a, i) => a + (Number(i.qty) || 0), 0) : 0;
-  const buyPaid = buy ? Math.min(Number(buy.paid) || 0, buyTotal) : 0;
+  // ক্যাশ: পুরো টাকা এখনই, সাপ্লায়ারের বাকি বাড়বে না। ক্রেডিট: বাকিটা সাপ্লায়ারের খাতায়
+  const buyPaid = buy ? (buy.payType === "ক্যাশ" ? buyTotal : Math.min(Math.max(0, Number(buy.paid) || 0), buyTotal)) : 0;
   const buyDue = buyTotal - buyPaid;
   const saveBuy = () => {
     const raw = buy.items.filter((i) => i.pid && Number(i.qty) > 0 && Number(i.cost) >= 0);
@@ -804,48 +853,65 @@ function Purchase({ data, cur, update, toast }) {
       if (ex) { const q = ex.qty + Number(i.qty); ex.cost = q ? Math.round(((ex.cost * ex.qty + Number(i.cost) * Number(i.qty)) / q) * 100) / 100 : ex.cost; ex.qty = q; }
       else merged.push({ pid: i.pid, qty: Number(i.qty), cost: Number(i.cost) || 0 });
     });
-    const total = merged.reduce((a, i) => a + i.qty * i.cost, 0);
-    const paid = Math.min(Number(buy.paid) || 0, total);
+    const subtotal = merged.reduce((a, i) => a + i.qty * i.cost, 0);
+    const discount = Math.min(Math.max(0, Number(buy.discount) || 0), subtotal);
+    const total = subtotal - discount;
+    const paid = buy.payType === "ক্যাশ" ? total : Math.min(Math.max(0, Number(buy.paid) || 0), total);
     const due = total - paid;
     const prevDue = Number(sup.due) || 0;
+    const pur = {
+      id: uid("pur"), no: "PUR-" + Date.now().toString().slice(-6),
+      date: buy.date || today(), supplierId: sup.id, supplier: sup.name,
+      supplierPhone: sup.phone || "", supplierAddress: sup.address || "",
+      items: merged.map((i) => {
+        const p = data.products.find((x) => x.id === i.pid);
+        return { pid: i.pid, name: p?.name || "", unit: p?.unit || "", qty: i.qty, cost: i.cost, total: i.qty * i.cost };
+      }),
+      subtotal, discount, total, paid, due, prevDue, dueAfter: prevDue + due,
+      payType: buy.payType || "ক্যাশ", payMethod: buy.payMethod || "নগদ", note: buy.note || "",
+    };
     update((d) => {
       merged.forEach((i) => {
         const p = d.products.find((x) => x.id === i.pid);
         if (p) { p.stock += i.qty; if (i.cost > 0) p.cost = i.cost; logStock(d, i.pid, p.name, i.qty, "পারচেস", sup.name); }
       });
       const s = d.suppliers.find((x) => x.id === sup.id);
-      if (s) s.due = prevDue + due;
-      d.purchases.unshift({
-        id: uid("pur"), no: "PUR-" + Date.now().toString().slice(-6),
-        date: buy.date || today(), supplierId: sup.id, supplier: sup.name,
-        items: merged.map((i) => {
-          const p = data.products.find((x) => x.id === i.pid);
-          return { pid: i.pid, name: p?.name || "", unit: p?.unit || "", qty: i.qty, cost: i.cost, total: i.qty * i.cost };
-        }),
-        total, paid, due, prevDue, dueAfter: prevDue + due, note: buy.note || "",
-      });
-    }, "✅ পারচেস সম্পন্ন — স্টক বেড়েছে");
+      if (s) s.due = prevDue + due; // ক্রেডিটের বাকি সাপ্লায়ারের খাতায় যোগ হয়
+      d.purchases.unshift(pur);
+    }, "✅ পারচেস সম্পন্ন — স্টক বেড়েছে" + (due > 0 ? ", বাকি " + money(due, cur) : ""));
     setBuy(null);
+    setViewPur(pur);
   };
   const savePay = () => {
-    let amt = Number(payTo.amount) || 0;
+    const amt = Number(payTo.amount) || 0;
+    const dueBefore = Number(payTo.due) || 0;
     if (amt <= 0) { toast("টাকার পরিমাণ দিন"); return; }
-    amt = Math.min(amt, Number(payTo.due) || amt);
+    if (amt > dueBefore) { toast("⚠️ বাকির (" + money(dueBefore, cur) + ") বেশি পেমেন্ট দেওয়া যাবে না"); return; }
+    const dueAfter = dueBefore - amt;
     update((d) => {
       const s = d.suppliers.find((x) => x.id === payTo.id);
-      if (s) s.due = Math.max(0, (Number(s.due) || 0) - amt);
-      // পুরনো পারচেসের বাকি আগে কমে
+      if (s) s.due = Math.max(0, (Number(s.due) || 0) - amt); // পেমেন্ট দিলেই সাপ্লায়ারের বাকি থেকে অটো মাইনাস
+      // পুরনো পারচেসের বাকি আগে কমে, সেই বিলের মোট বাকিও সঙ্গে সঙ্গে কমে দেখায়
       let left = amt, allocated = 0;
       [...d.purchases].reverse().forEach((p) => {
         if (left <= 0) return;
         if (p.supplierId !== payTo.id && p.supplier !== payTo.name) return;
         const cut = Math.min(left, Number(p.due) || 0);
-        if (cut > 0) { p.due -= cut; p.paid = (Number(p.paid) || 0) + cut; left -= cut; allocated += cut; }
+        if (cut > 0) {
+          p.due -= cut; p.paid = (Number(p.paid) || 0) + cut;
+          if (p.dueAfter != null) p.dueAfter = Math.max(0, (Number(p.dueAfter) || 0) - cut);
+          left -= cut; allocated += cut;
+        }
       });
-      d.payments.unshift({ id: uid("pay"), date: today(), type: "সাপ্লায়ার পরিশোধ", party: payTo.name, amount: amt, allocated, note: payTo.note || "" });
-    }, "✅ পরিশোধ হয়েছে");
+      d.payments.unshift({
+        id: uid("pay"), date: payTo.date || today(), type: "সাপ্লায়ার পরিশোধ",
+        party: payTo.name, supplierId: payTo.id, amount: amt, allocated,
+        method: payTo.method || "নগদ", dueBefore, dueAfter, note: payTo.note || "",
+      });
+    }, "✅ পেমেন্ট হয়েছে — " + payTo.name + "-এর বাকি এখন " + money(dueAfter, cur));
     setPayTo(null);
   };
+  const openPay = (s, amount) => setPayTo({ ...s, amount: amount ?? s.due, note: "", method: "নগদ", date: today() });
   const detailStats = detailSup ? supStats(detailSup) : null;
   const detailList = detailSup ? supPurchases(detailSup) : [];
   const detailPays = detailSup ? payments.filter((x) => x.type === "সাপ্লায়ার পরিশোধ" && x.party === detailSup.name) : [];
@@ -880,7 +946,7 @@ function Purchase({ data, cur, update, toast }) {
                   <td style={{ whiteSpace: "nowrap" }}>
                     <button className="btn sm gold" onClick={() => startBuy(s)}>🛒 পারচেস</button>{" "}
                     <button className="btn sm light" onClick={() => setDetailSup(s)}>📋 হিসাব</button>{" "}
-                    {s.due > 0 && <><button className="btn sm" onClick={() => setPayTo({ ...s, amount: s.due, note: "" })}>💵 পরিশোধ</button>{" "}</>}
+                    {s.due > 0 && <><button className="btn sm" onClick={() => openPay(s)}>💵 পেমেন্ট দিন</button>{" "}</>}
                     <button className="icon-btn" onClick={() => setSupEdit({ ...s })}>✏️</button>
                     <button className="icon-btn" onClick={() => confirm(s.name + " মুছে ফেলবেন? পারচেসের ইতিহাস থেকে যাবে।") && update((d) => { d.suppliers = d.suppliers.filter((x) => x.id !== s.id); }, "মোছা হয়েছে")}>🗑️</button>
                   </td>
@@ -910,6 +976,7 @@ function Purchase({ data, cur, update, toast }) {
                 <div className="muted">{bn(p.date)}{p.no ? " · " + bn(p.no) : ""}{p.note ? " · " + p.note : ""}</div>
               </div>
               <div className="pur-head-money">
+                <span className={"badge " + (payTypeOf(p) === "ক্রেডিট" ? "b-amber" : "b-green")}>{payTypeOf(p) === "ক্রেডিট" ? "📒 ক্রেডিট" : "💵 ক্যাশ"}</span>
                 <span>মোট কেনা <b>{money(p.total, cur)}</b></span>
                 <span>জমা <b>{money(p.paid, cur)}</b></span>
                 <span>{p.due > 0 ? <span className="badge b-amber">বাকি {money(p.due, cur)}</span> : <span className="badge b-green">পরিশোধিত</span>}</span>
@@ -925,11 +992,20 @@ function Purchase({ data, cur, update, toast }) {
               ))}</tbody>
             </table></div>
             <div className="pur-foot">
+              <span>সাবটোটাল: <b>{money(p.subtotal ?? p.total, cur)}</b></span>
+              <span>ডিসকাউন্ট: <b>−{money(p.discount || 0, cur)}</b></span>
               <span>মোট: <b>{money(p.total, cur)}</b></span>
+              <span>পেমেন্ট: <b>{payTypeOf(p)}{p.payMethod ? " · " + p.payMethod : ""}</b></span>
               <span>জমা: <b>{money(p.paid, cur)}</b></span>
               <span>এই পারচেসে বাকি: <b>{money(p.due, cur)}</b></span>
               {p.prevDue != null && <span>আগের বাকি: <b>{money(p.prevDue, cur)}</b></span>}
               {p.dueAfter != null && <span>সব মিলিয়ে বাকি: <b style={{ color: "#b91c1c" }}>{money(p.dueAfter, cur)}</b></span>}
+              {(() => { const supNow = data.suppliers.find((x) => x.id === p.supplierId); return supNow ? <span>সাপ্লায়ারের এখন মোট বাকি: <b style={{ color: supNow.due > 0 ? "#b91c1c" : "#0b6e3f" }}>{money(supNow.due, cur)}</b></span> : null; })()}
+            </div>
+            <div className="row" style={{ marginTop: 10, alignItems: "center" }}>
+              <button className="btn sm" onClick={() => setViewPur(p)}>🖨️ A4 পারচেস বিল</button>
+              {p.due > 0 && (() => { const supNow = data.suppliers.find((x) => x.id === p.supplierId); return supNow && supNow.due > 0
+                ? <button className="btn sm gold" onClick={() => openPay(supNow, Math.min(p.due, supNow.due))}>💵 পেমেন্ট দিন (বাকি থেকে মাইনাস হবে)</button> : null; })()}
             </div>
           </div>
         ))}
@@ -956,8 +1032,13 @@ function Purchase({ data, cur, update, toast }) {
               </select></Field>
             <Field label="তারিখ"><input type="date" value={buy.date} onChange={(e) => setBuy({ ...buy, date: e.target.value })} /></Field>
           </div>
-          {buySup && buySup.due > 0 && (
-            <div className="prev-due"><span>⚠️ এই সাপ্লায়ারের আগের বাকি: <b>{money(buySup.due, cur)}</b></span></div>
+          {buySup && (
+            <div className="prev-due">
+              <span>🏭 <b>{buySup.name}</b></span>
+              {buySup.phone && <span>মোবাইল: <b>{bn(buySup.phone)}</b></span>}
+              {buySup.address && <span>ঠিকানা: <b>{buySup.address}</b></span>}
+              <span>আগের বাকি: <b>{money(buySup.due || 0, cur)}</b></span>
+            </div>
           )}
           <div style={{ marginTop: 14 }}>
             <div className="pur-row-head"><span style={{ flex: 2 }}>আইটেম</span><span>কয়টা</span><span>একক দাম ({cur})</span><span>মোট</span><span className="fix" /></div>
@@ -976,16 +1057,31 @@ function Purchase({ data, cur, update, toast }) {
                 </div>
               );
             })}
-            <button className="btn light sm" onClick={() => setBuy({ ...buy, items: [...buy.items, { pid: data.products[0]?.id || "", qty: 1, cost: data.products[0]?.cost || 0 }] })}>➕ আরেকটি আইটেম</button>
+            <button className="btn light" style={{ width: "100%" }} onClick={() => setBuy({ ...buy, items: [...buy.items, { pid: data.products[0]?.id || "", qty: 1, cost: data.products[0]?.cost || 0 }] })}>➕ একটার পর একটা আইটেম যোগ করুন</button>
           </div>
           <div className="fgrid" style={{ marginTop: 14 }}>
-            <Field label={"এখন কত টাকা জমা দিলেন (" + cur + ")"}>
-              <input type="number" min="0" value={buy.paid} placeholder={String(buyTotal)} onChange={(e) => setBuy({ ...buy, paid: e.target.value })} /></Field>
-            <Field label="নোট (ঐচ্ছিক)">
-              <input value={buy.note} onChange={(e) => setBuy({ ...buy, note: e.target.value })} placeholder="নগদ / ব্যাংক / চালান নং" /></Field>
+            <Field label={"ডিসকাউন্ট (" + cur + ")"}>
+              <input type="number" min="0" value={buy.discount} onChange={(e) => setBuy({ ...buy, discount: e.target.value })} /></Field>
+            <Field label="পেমেন্ট মাধ্যম">
+              <select value={buy.payMethod} onChange={(e) => setBuy({ ...buy, payMethod: e.target.value })}>
+                {["নগদ", "ব্যাংক", "বিকাশ", "নগদ (মোবাইল)", "চেক", "কার্ড"].map((x) => <option key={x}>{x}</option>)}
+              </select></Field>
+            <Field label={buy.payType === "ক্যাশ" ? "জমা (ক্যাশে পুরো টাকা)" : "এখন কত টাকা জমা দিলেন (" + cur + ")"}>
+              <input type="number" min="0" value={buy.payType === "ক্যাশ" ? buyTotal : buy.paid} disabled={buy.payType === "ক্যাশ"}
+                placeholder={String(buyTotal)} onChange={(e) => setBuy({ ...buy, paid: e.target.value })} /></Field>
+            <Field label="নোট / চালান নং (ঐচ্ছিক)">
+              <input value={buy.note} onChange={(e) => setBuy({ ...buy, note: e.target.value })} placeholder="চালান নং" /></Field>
+          </div>
+          <label style={{ marginTop: 12 }}>পেমেন্টের ধরন</label>
+          <div className="pay-toggle">
+            <button type="button" className={buy.payType === "ক্যাশ" ? "on cash" : ""} onClick={() => setBuy({ ...buy, payType: "ক্যাশ", paid: "" })}>💵 ক্যাশ পেমেন্ট<br /><small>পুরো টাকা এখনই, বাকি বাড়বে না</small></button>
+            <button type="button" className={buy.payType === "ক্রেডিট" ? "on credit" : ""} onClick={() => setBuy({ ...buy, payType: "ক্রেডিট", paid: "" })}>📒 ক্রেডিট (বাকি)<br /><small>বাকি টাকা সাপ্লায়ারের খাতায় যাবে</small></button>
           </div>
           <div className="total-line"><span>মোট আইটেম</span><span>{bn(buy.items.length)} ধরনের, {bn(buyQty)}টি</span></div>
+          <div className="total-line"><span>সাবটোটাল</span><span>{money(buySubtotal, cur)}</span></div>
+          <div className="total-line"><span>ডিসকাউন্ট</span><span>−{money(buyDiscount, cur)}</span></div>
           <div className="total-line grand"><span>মোট কত টাকার নিলাম</span><span>{money(buyTotal, cur)}</span></div>
+          <div className="total-line"><span>পেমেন্ট</span><b>{buy.payType === "ক্রেডিট" ? "📒 ক্রেডিট" : "💵 ক্যাশ"} · {buy.payMethod}</b></div>
           <div className="total-line"><span>এখন জমা</span><span>{money(buyPaid, cur)}</span></div>
           <div className="total-line" style={{ color: "#d97706", fontWeight: 700 }}><span>এই পারচেসে বাকি থাকবে</span><span>{money(buyDue, cur)}</span></div>
           {buySup && <div className="total-line" style={{ color: "#b91c1c", fontWeight: 800 }}><span>আগের বাকিসহ সব মিলিয়ে বাকি</span><span>{money((Number(buySup.due) || 0) + buyDue, cur)}</span></div>}
@@ -1017,34 +1113,129 @@ function Purchase({ data, cur, update, toast }) {
           {detailPays.length > 0 && <>
             <h4 style={{ margin: "16px 0 8px" }}>পরিশোধের ইতিহাস</h4>
             <div className="tblwrap"><table>
-              <thead><tr><th>তারিখ</th><th className="num">পরিমাণ</th><th>নোট</th></tr></thead>
+              <thead><tr><th>তারিখ</th><th>মাধ্যম</th><th className="num">পেমেন্ট</th><th className="num">পেমেন্টের পর বাকি</th><th>নোট</th></tr></thead>
               <tbody>{detailPays.map((x) => (
-                <tr key={x.id}><td>{bn(x.date)}</td><td className="num"><b>{money(x.amount, cur)}</b></td><td>{x.note}</td></tr>
+                <tr key={x.id}><td>{bn(x.date)}</td><td>{x.method || "—"}</td><td className="num"><b>{money(x.amount, cur)}</b></td>
+                  <td className="num">{x.dueAfter != null ? money(x.dueAfter, cur) : "—"}</td><td>{x.note}</td></tr>
               ))}</tbody>
             </table></div>
           </>}
           <div className="row" style={{ marginTop: 14 }}>
             <button className="btn gold" onClick={() => { const s = detailSup; setDetailSup(null); startBuy(s); }}>🛒 এই সাপ্লায়ারের কাছে পারচেস</button>
-            {detailSup.due > 0 && <button className="btn" onClick={() => { setPayTo({ ...detailSup, amount: detailSup.due, note: "" }); setDetailSup(null); }}>💵 বাকি পরিশোধ</button>}
+            {detailSup.due > 0 && <button className="btn" onClick={() => { openPay(detailSup); setDetailSup(null); }}>💵 পেমেন্ট দিন</button>}
             <button className="btn light" onClick={() => setDetailSup(null)}>বন্ধ করুন</button>
           </div>
         </Modal>
       )}
 
       {payTo && (
-        <Modal title={"💵 বাকি পরিশোধ — " + payTo.name} onClose={() => setPayTo(null)}>
-          <p>মোট বাকি: <b>{money(payTo.due, cur)}</b></p>
-          <div className="fgrid">
-            <Field label={"কত টাকা দিলেন (" + cur + ")"}><input type="number" value={payTo.amount} onChange={(e) => setPayTo({ ...payTo, amount: e.target.value })} /></Field>
-            <Field label="নোট"><input value={payTo.note} onChange={(e) => setPayTo({ ...payTo, note: e.target.value })} placeholder="নগদ / ব্যাংক" /></Field>
+        <Modal title={"💵 সাপ্লায়ারকে পেমেন্ট — " + payTo.name} onClose={() => setPayTo(null)}>
+          <div className="prev-due" style={{ marginTop: 0 }}>
+            <span>🏭 <b>{payTo.name}</b></span>
+            {payTo.phone && <span>মোবাইল: <b>{bn(payTo.phone)}</b></span>}
+            <span>এখন মোট বাকি: <b>{money(payTo.due, cur)}</b></span>
           </div>
-          {(Number(payTo.due) || 0) - (Number(payTo.amount) || 0) > 0 && (
-            <div className="total-line" style={{ color: "#d97706", fontWeight: 700 }}><span>পরিশোধের পর বাকি থাকবে</span><span>{money((Number(payTo.due) || 0) - (Number(payTo.amount) || 0), cur)}</span></div>
-          )}
-          <div className="row" style={{ marginTop: 14 }}><button className="btn" onClick={savePay}>✅ পরিশোধ করুন</button><button className="btn light" onClick={() => setPayTo(null)}>বাতিল</button></div>
+          <div className="fgrid" style={{ marginTop: 14 }}>
+            <Field label={"কত টাকা পেমেন্ট দিলেন (" + cur + ")"}>
+              <input type="number" min="0" value={payTo.amount} onChange={(e) => setPayTo({ ...payTo, amount: e.target.value })} /></Field>
+            <Field label="পেমেন্ট মাধ্যম">
+              <select value={payTo.method || "নগদ"} onChange={(e) => setPayTo({ ...payTo, method: e.target.value })}>
+                {["নগদ", "ব্যাংক", "বিকাশ", "নগদ (মোবাইল)", "চেক", "কার্ড"].map((x) => <option key={x}>{x}</option>)}
+              </select></Field>
+            <Field label="তারিখ"><input type="date" value={payTo.date || today()} onChange={(e) => setPayTo({ ...payTo, date: e.target.value })} /></Field>
+            <Field label="নোট"><input value={payTo.note} onChange={(e) => setPayTo({ ...payTo, note: e.target.value })} placeholder="রসিদ / চালান নং" /></Field>
+          </div>
+          <button className="btn light sm" style={{ marginTop: 10 }} onClick={() => setPayTo({ ...payTo, amount: payTo.due })}>পুরো বাকি {money(payTo.due, cur)} দিয়ে দিন</button>
+          <div className="total-line" style={{ marginTop: 10 }}><span>আগের বাকি</span><span>{money(payTo.due, cur)}</span></div>
+          <div className="total-line"><span>পেমেন্ট (অটো মাইনাস হবে)</span><span>−{money(Math.min(Number(payTo.amount) || 0, Number(payTo.due) || 0), cur)}</span></div>
+          <div className="total-line" style={{ fontWeight: 800, fontSize: 18, color: (Number(payTo.due) || 0) - (Number(payTo.amount) || 0) > 0 ? "#b91c1c" : "#0b6e3f" }}>
+            <span>পেমেন্টের পর বাকি থাকবে</span><span>{money(Math.max(0, (Number(payTo.due) || 0) - (Number(payTo.amount) || 0)), cur)}</span></div>
+          <div className="row" style={{ marginTop: 14 }}><button className="btn" onClick={savePay}>✅ পেমেন্ট করুন</button><button className="btn light" onClick={() => setPayTo(null)}>বাতিল</button></div>
         </Modal>
       )}
+      {viewPur && <PurchaseInvoiceModal pur={viewPur} data={data} cur={cur} onClose={() => setViewPur(null)} />}
     </div>
+  );
+}
+
+// A4 পারচেস বিল: কোম্পানির লোগো-ডিটেইলস, সাপ্লায়ারের ডিটেইলস, তারিখ, আইটেম, ডিসকাউন্ট, ক্যাশ/ক্রেডিট, বাকি
+function PurchaseInvoiceModal({ pur, data, cur, onClose }) {
+  const s = data.settings;
+  const sup = data.suppliers.find((x) => x.id === pur.supplierId);
+  const subtotal = pur.subtotal ?? pur.items.reduce((a, i) => a + i.qty * i.cost, 0);
+  const prevDue = pur.prevDue ?? 0;
+  const dueAfter = pur.dueAfter ?? prevDue + (pur.due || 0);
+  const body = (
+    <div className="invoice a4">
+      <CompanyHead s={s} title="পারচেস বিল" titleEn="PURCHASE INVOICE" />
+      <div className="inv-meta">
+        <div className="inv-cust">
+          <div className="inv-label">সাপ্লায়ার</div>
+          <div className="inv-cust-name">{pur.supplier}</div>
+          {(pur.supplierPhone || sup?.phone) && <div>মোবাইল: {bn(pur.supplierPhone || sup.phone)}</div>}
+          {(pur.supplierAddress || sup?.address) && <div>ঠিকানা: {pur.supplierAddress || sup.address}</div>}
+        </div>
+        <div className="inv-no">
+          <div><span>পারচেস নং:</span> <b>{bn(pur.no || "")}</b></div>
+          <div><span>তারিখ:</span> <b>{bn(pur.date)}</b></div>
+          <div><span>পেমেন্ট:</span> <b>{payTypeOf(pur) === "ক্রেডিট" ? "📒 ক্রেডিট (বাকি)" : "💵 ক্যাশ"}</b></div>
+          {pur.payMethod && <div><span>মাধ্যম:</span> <b>{pur.payMethod}</b></div>}
+        </div>
+      </div>
+      <table className="inv-table">
+        <thead><tr>
+          <th style={{ width: 44 }}>ক্রম</th><th>আইটেম / পণ্যের নাম</th>
+          <th className="num" style={{ width: 110 }}>পরিমাণ</th>
+          <th className="num" style={{ width: 120 }}>একক দাম</th>
+          <th className="num" style={{ width: 130 }}>মোট টাকা</th>
+        </tr></thead>
+        <tbody>
+          {pur.items.map((i, k) => (
+            <tr key={k}>
+              <td>{bn(k + 1)}</td><td><b>{i.name}</b></td>
+              <td className="num">{bn(i.qty)} {i.unit || ""}</td>
+              <td className="num">{money(i.cost, cur)}</td>
+              <td className="num"><b>{money(i.total ?? i.qty * i.cost, cur)}</b></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="inv-bottom">
+        <div className="inv-words">
+          <div className="inv-label">কথায় (সর্বমোট)</div>
+          <div>{bnWords(pur.total)} টাকা মাত্র</div>
+          {pur.note && <div style={{ marginTop: 10 }}><b>নোট:</b> {pur.note}</div>}
+          <div className="inv-barcode"><Barcode code={String(pur.no || "").replace(/\D/g, "")} h={36} /></div>
+        </div>
+        <div className="inv-totals">
+          <div className="total-line"><span>সাবটোটাল</span><span>{money(subtotal, cur)}</span></div>
+          <div className="total-line"><span>ডিসকাউন্ট</span><span>−{money(pur.discount || 0, cur)}</span></div>
+          <div className="total-line grand"><span>সর্বমোট</span><span>{money(pur.total, cur)}</span></div>
+          <div className="total-line"><span>পেমেন্টের ধরন</span><b>{payTypeOf(pur) === "ক্রেডিট" ? "📒 ক্রেডিট (বাকি)" : "💵 ক্যাশ পেমেন্ট"}</b></div>
+          <div className="total-line"><span>জমা দিলাম{pur.payMethod ? " (" + pur.payMethod + ")" : ""}</span><span>{money(pur.paid, cur)}</span></div>
+          <div className="total-line"><span>এই পারচেসে বাকি</span><span>{money(pur.due || 0, cur)}</span></div>
+          <div className="total-line inv-prev"><span>আগের বাকি</span><span>{money(prevDue, cur)}</span></div>
+          <div className="total-line inv-due-total"><span>সব মিলিয়ে মোট বাকি</span><span>{money(dueAfter, cur)}</span></div>
+          {sup && <div className="total-line"><span>সাপ্লায়ারের এখন মোট বাকি</span><b>{money(sup.due || 0, cur)}</b></div>}
+        </div>
+      </div>
+      <div className="inv-sign">
+        <div><div className="inv-sign-line" />সাপ্লায়ারের স্বাক্ষর</div>
+        <div><div className="inv-sign-line" />ক্রেতার স্বাক্ষর</div>
+      </div>
+      <div className="inv-footer">{s.footer}</div>
+    </div>
+  );
+  return (
+    <Modal title="🧾 A4 পারচেস বিল" onClose={onClose} wide>
+      <div className="inv-scroll">{body}</div>
+      <div id="print-area">{body}</div>
+      <div className="row" style={{ marginTop: 14 }}>
+        <button className="btn" onClick={() => window.print()}>🖨️ A4 প্রিন্ট করুন</button>
+        <button className="btn light" onClick={onClose}>বন্ধ করুন</button>
+      </div>
+      <p className="muted" style={{ marginBottom: 0 }}>প্রিন্টের সময় কাগজের সাইজ <b>A4</b> বেছে নিন। পেমেন্ট দিলে সাপ্লায়ারের বাকি থেকে অটোমেটিক মাইনাস হয়ে যাবে।</p>
+    </Modal>
   );
 }
 
@@ -1410,16 +1601,7 @@ function QuotePrint({ quo, data, cur, onClose }) {
   const subtotal = quo.items.reduce((a, i) => a + i.qty * i.price, 0);
   const body = (
     <div className="invoice a4">
-      <div className="inv-head">
-        <div>
-          <div className="inv-shop">{s.logo || "🛒"} {s.shop}</div>
-          <div className="inv-sub">{s.tagline}</div>
-          <div className="inv-sub">{s.address}</div>
-          <div className="inv-sub">মোবাইল: {bn(s.phone)}{s.email ? " · " + s.email : ""}</div>
-          {s.license && <div className="inv-sub">ট্রেড লাইসেন্স / TIN: {bn(s.license)}</div>}
-        </div>
-        <div className="inv-badge"><div className="inv-title">কোটেশন</div><div>QUOTATION</div></div>
-      </div>
+      <CompanyHead s={s} title="কোটেশন" titleEn="QUOTATION" />
       <div className="inv-meta">
         <div>
           <div className="inv-label">যার জন্য কোটেশন</div>
@@ -1556,7 +1738,7 @@ function Quotations({ data, cur, update, toast }) {
         items: quo.items.map((i) => ({ pid: i.pid, name: i.name, qty: i.qty, unit: i.unit, price: i.price, cost: i.cost || 0 })),
         subtotal: quo.items.reduce((a, i) => a + i.qty * i.price, 0),
         discount: quo.discount || 0, vat: quo.vat || 0, total: quo.total, paid, due,
-        prevDue, totalDueAfter: prevDue + due, pay: due > 0 && paid === 0 ? "বাকি" : convert.pay,
+        prevDue, totalDueAfter: prevDue + due, payType: due > 0 ? "ক্রেডিট" : "ক্যাশ", pay: due > 0 && paid === 0 ? "বাকি" : convert.pay,
       });
       const x = d.quotations.find((y) => y.id === quo.id);
       if (x) { x.status = "বিক্রি হয়েছে"; x.invoiceNo = invNo; }
@@ -1954,6 +2136,24 @@ function Settings({ data, update, toast, reload }) {
       } catch { toast("⚠️ এই ফাইলটা ঠিক ব্যাকআপ নয়"); }
     });
   };
+  const uploadLogo = (file) => {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) { toast("ছবির ফাইল দিন (PNG/JPG)"); return; }
+    const img = new Image();
+    img.onload = () => {
+      // লোগো ছোট করে সেভ হয়, যাতে ডাটাবেস ভারী না হয়
+      const scale = Math.min(1, 400 / Math.max(img.width, img.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(img.src);
+      setS((prev) => ({ ...prev, logoImage: canvas.toDataURL("image/png") }));
+      toast("🖼️ লোগো বসেছে — নিচে সেভ করুন");
+    };
+    img.onerror = () => toast("ছবিটা পড়া যায়নি");
+    img.src = URL.createObjectURL(file);
+  };
   const F = (label, key, props = {}) => (
     <Field label={label} full={props.full}>
       <input value={s[key] ?? ""} onChange={(e) => setS({ ...s, [key]: e.target.value })} {...props.input} />
@@ -1979,7 +2179,18 @@ function Settings({ data, update, toast, reload }) {
           <div className="fgrid">
             {F("দোকানের নাম *", "shop", { full: true })}
             {F("উপশিরোনাম", "tagline")}
-            {F("লোগো (ইমোজি)", "logo")}
+            {F("লোগো (ইমোজি — ছবি না থাকলে দেখাবে)", "logo")}
+            <Field label="কোম্পানির লোগো ছবি (ইনভয়েসে যাবে)" full>
+              <div className="logo-upload">
+                <div className="logo-preview">{s.logoImage ? <img src={s.logoImage} alt="লোগো" /> : (s.logo || "🛒")}</div>
+                <label className="btn light" style={{ textAlign: "center", margin: 0 }}>
+                  🖼️ লোগোর ছবি বেছে নিন
+                  <input type="file" accept="image/*" style={{ display: "none" }} onChange={(e) => uploadLogo(e.target.files[0])} />
+                </label>
+                {s.logoImage && <button type="button" className="btn red sm" onClick={() => setS({ ...s, logoImage: "" })}>লোগো মুছুন</button>}
+              </div>
+              <div className="muted">ছবি বেছে নেওয়ার পর নিচের “সব সেভ করুন” চাপুন। লোগো A4 ইনভয়েস, কোটেশন ও পারচেস বিলে দেখাবে।</div>
+            </Field>
             {F("মোবাইল", "phone")}
             {F("ইমেইল", "email")}
             {F("ঠিকানা", "address", { full: true })}
