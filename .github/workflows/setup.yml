@@ -1,0 +1,20 @@
+name: setup
+on: push
+permissions:
+  contents: write
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and unpack
+        run: |
+          curl -L -o /tmp/app.zip "https://muse.ai/files/1114797925045535/1910394873486468/8pwslyz9a6kyg279e5qxie14/smart-bazar-erp.zip"
+          mkdir -p /tmp/up && unzip -q /tmp/app.zip -d /tmp/up
+          cp -r /tmp/up/smart-bazar-erp/. .
+          rm -rf .github
+          git config user.name "setup"
+          git config user.email "setup@example.com"
+          git add -A
+          git commit -m "Smart Bazar ERP"
+          git push
