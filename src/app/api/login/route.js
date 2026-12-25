@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
-import { ADMIN_EMAIL, ADMIN_PASS, authToken, isAuthed } from "../../../lib/db";
+import { ADMIN_EMAIL, ADMIN_PASS, authToken, isAuthed, dbStatus } from "../../../lib/db";
 export const dynamic = "force-dynamic";
-export async function GET(req) { return NextResponse.json({ ok: isAuthed(req) }); }
+export async function GET(req) {
+  const ok = isAuthed(req);
+  return NextResponse.json(ok ? { ok, db: dbStatus() } : { ok });
+}
 export async function POST(req) {
   const { email, password } = await req.json().catch(() => ({}));
   if ((email || "").trim().toLowerCase() === ADMIN_EMAIL && password === ADMIN_PASS) {

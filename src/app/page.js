@@ -87,18 +87,26 @@ export default function Home() {
   const [data, setData] = useState(null);
   const [tab, setTab] = useState("dash");
   const [toast, setToast] = useState("");
+  const [dbInfo, setDbInfo] = useState(null);
+  const [dbErr, setDbErr] = useState("");
   const saveTimer = useRef(null);
 
   useEffect(() => {
     fetch("/api/login").then((r) => r.json()).then((j) => {
       setAuthed(!!j.ok);
+      if (j.db) setDbInfo(j.db);
       if (j.ok) load();
     }).catch(() => setAuthed(false));
   }, []);
-  const load = () => fetch("/api/data").then((r) => r.json()).then((d) => setData(normalize(d))).catch(() => {});
+  const load = () => fetch("/api/data").then(async (r) => {
+    const d = await r.json().catch(() => null);
+    if (!r.ok || !d || d.error) { setDbErr((d && d.error) || "তথ্য লোড হয়নি, আবার চেষ্টা করুন।"); return; }
+    setDbErr("");
+    setData(normalize(d));
+  }).catch(() => setDbErr("সার্ভারে সংযোগ হচ্ছে না, আবার চেষ্টা করুন।"));
   const showToast = (m) => { setToast(m); setTimeout(() => setToast(""), 2600); };
 
-  // সব পরিবর্তন সার্ভারে সেভ হয় (SQLite)
+  // সব পরিবর্তন সার্ভারে সেভ হয় (DATABASE_URL থাকলে স্থায়ী PostgreSQL/Neon)
   const update = (fn, msg) => {
     setData((prev) => {
       const next = JSON.parse(JSON.stringify(prev));
@@ -113,8 +121,15 @@ export default function Home() {
   };
 
   if (authed === null) return <div className="login"><div className="box">লোড হচ্ছে…</div></div>;
-  if (!authed) return <Login onOk={() => { setAuthed(true); load(); }} />;
-  if (!data) return <div className="login"><div className="box">তথ্য লোড হচ্ছে…</div></div>;
+  if (!authed) return <Login onOk={() => { setAuthed(true); load(); fetch("/api/login").then((r) => r.json()).then((j) => { if (j.db) setDbInfo(j.db); }).catch(() => {}); }} />;
+  if (!data) return (
+    <div className="login"><div className="box">
+      {dbErr ? (<>
+        <p>⚠️ {dbErr}</p>
+        <button className="btn" style={{ width: "100%", padding: 13 }} onClick={load}>আবার চেষ্টা করুন</button>
+      </>) : "তথ্য লোড হচ্ছে…"}
+    </div></div>
+  );
 
   const cur = data.settings.currency || "৳";
   const tabs = [
@@ -163,7 +178,7 @@ export default function Home() {
         {tab === "expenses" && <Expenses data={data} cur={cur} update={update} toast={showToast} />}
         {tab === "reports" && <Reports data={data} cur={cur} />}
         {tab === "alerts" && <Alerts data={data} cur={cur} go={setTab} />}
-        {tab === "settings" && <Settings data={data} update={update} toast={showToast} reload={load} />}
+        {tab === "settings" && <Settings data={data} update={update} toast={showToast} reload={load} dbInfo={dbInfo} />}
       </main>
       {toast && <div className="toast">{toast}</div>}
     </div>
@@ -2103,7 +2118,7 @@ function Returns({ data, cur, update, toast }) {
   );
 }
 
-function Settings({ data, update, toast, reload }) {
+function Settings({ data, update, toast, reload, dbInfo }) {
   const [s, setS] = useState({ ...data.settings });
   const save = () => {
     if (!s.shop.trim()) { toast("দোকানের নাম দিন"); return; }
@@ -2225,7 +2240,10 @@ function Settings({ data, update, toast, reload }) {
             <div className="total-line"><span>পারচেস</span><b>{bn(data.purchases.length)}টি</b></div>
             <div className="total-line"><span>কোটেশন</span><b>{bn((data.quotations || []).length)}টি</b></div>
             <div className="total-line"><span>কাস্টমার / সাপ্লায়ার</span><b>{bn(data.customers.length)} / {bn(data.suppliers.length)} জন</b></div>
-            <p className="muted">সব তথ্য সার্ভারে সেভ থাকে। ফ্রি সার্ভারে ডাটাবেস অস্থায়ী হতে পারে — মাঝে মাঝে ব্যাকআপ ডাউনলোড করে রাখুন। ডেমো লগইন: admin@smartbazar / Admin@123 — আসল ব্যবহারে সার্ভারে ADMIN_PASSWORD বদলে নিন।</p>
+            {dbInfo && dbInfo.permanent
+              ? <p className="muted">✅ <b>স্থায়ী ডাটাবেস চালু আছে (PostgreSQL/Neon)</b> — সার্ভার ঘুমালেও বা রিস্টার্ট হলেও তথ্য রিসেট হবে না। তবু মাঝে মাঝে ব্যাকআপ ডাউনলোড করে রাখুন।</p>
+              : <p className="muted">⚠️ <b>এখনো স্থায়ী ডাটাবেস চালু হয়নি</b>{dbInfo && dbInfo.urlInvalid ? " — DATABASE_URL বসানো হয়েছে কিন্তু বোঝা যায়নি, Neon-এর পুরো postgresql:// লিংকটা বসান।" : " — Render-এ DATABASE_URL বসালে তথ্য স্থায়ী হবে।"} এখন তথ্য অস্থায়ী, রিসেট হতে পারে — আসল হিসাব তোলার আগে স্থায়ী করুন ও ব্যাকআপ রাখুন।</p>}
+            <p className="muted">ডেমো লগইন: admin@smartbazar / Admin@123 — আসল ব্যবহারে সার্ভারে ADMIN_PASSWORD বদলে নিন।</p>
             <div className="row">
               <button className="btn" onClick={exportBackup}>⬇️ ব্যাকআপ ডাউনলোড</button>
               <label className="btn light" style={{ textAlign: "center", margin: 0 }}>
