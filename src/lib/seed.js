@@ -111,6 +111,14 @@ export function seedState() {
     { id: id("stk"), date: d(0), pid: P(0).id, name: P(0).name, qty: -1, kind: "বিক্রি", note: "POS বিল" },
     { id: id("stk"), date: d(-2), pid: P(14).id, name: P(14).name, qty: 1, kind: "বিক্রি ফেরত", note: "প্যাকেট ছেঁড়া" },
   ];
+  const orders = [
+    { id: id("ord"), no: "SO-1001", type: "বিক্রি অর্ডার", date: d(0), deliveryDate: d(2), partyId: customers[4].id, party: customers[4].name, phone: customers[4].phone, address: customers[4].address, items: [{ pid: P(0).id, name: P(0).name, unit: P(0).unit, qty: 10, price: 380, cost: P(0).cost }, { pid: P(8).id, name: P(8).name, unit: P(8).unit, qty: 20, price: 145, cost: P(8).cost }], discount: 0, advance: 2000, total: 10 * 380 + 20 * 145, status: "চলমান", note: "হোটেলের সাপ্তাহিক অর্ডার" },
+    { id: id("ord"), no: "PO-1001", type: "পারচেস অর্ডার", date: d(-1), deliveryDate: d(3), partyId: suppliers[0].id, party: suppliers[0].name, phone: suppliers[0].phone, address: suppliers[0].address, items: [{ pid: P(3).id, name: P(3).name, unit: P(3).unit, qty: 15, price: 820, cost: P(3).cost }], discount: 0, advance: 0, total: 15 * 820, status: "নতুন", note: "" },
+  ];
+  const cheques = [
+    { id: id("chq"), kind: "পাওয়া চেক", party: customers[4].name, bank: "ইসলামী ব্যাংক", number: "CD-458921", date: d(-2), dueDate: d(5), amount: 5400, status: "অপেক্ষমাণ", accountId: accounts[2].id, note: "বাকি পরিশোধ" },
+    { id: id("chq"), kind: "দেওয়া চেক", party: suppliers[0].name, bank: "ইসলামী ব্যাংক", number: "CD-112233", date: d(-4), dueDate: d(10), amount: 10000, status: "অপেক্ষমাণ", accountId: accounts[2].id, note: "পারচেসের বাকি" },
+  ];
   return {
     settings: {
       shop: "স্মার্ট বাজার", tagline: "সুপার মার্কেট", address: "মেখল বাজার, হাটহাজারী, চট্টগ্রাম",
@@ -122,8 +130,16 @@ export function seedState() {
       categories: "চাল-ডাল, তেল-ঘি, মুদি, ডিম-দুধ, মাংস-মাছ, সবজি-ফল, পানীয়, স্ন্যাকস, প্রসাধনী, পরিষ্কার, অন্যান্য",
       units: "পিস, কেজি, গ্রাম, লিটার, প্যাকেট, বোতল, ডজন, বক্স, জার",
       expCats: "দোকান ভাড়া, বিদ্যুৎ বিল, পরিবহন, প্যাকেজিং, ইন্টারনেট, মেরামত, বিজ্ঞাপন, অন্যান্য",
+      trn: "", partyTrn: true, partyGrouping: true, partyShipping: true, loyaltyPoints: true,
+      partyGroups: "খুচরা, পাইকারি, হোটেল-রেস্টুরেন্ট, প্রতিষ্ঠান, VIP",
+      partyExtraFields: "", itemExtraFields: "",
+      invCurrency: "", showBalanceDue: true, showPaidStamp: true, showTotalQty: false,
+      qtyUnitSeparate: false, taxInvoice: true, invNoPrefix: "INV-", invNoStart: 10001,
+      invNoAuto: true, dueTerms: "পাওয়ার সাথে সাথে (Due on receipt)", dueDays: 0,
+      storeEnabled: true, storeDesc: "ঘরে বসে অর্ডার করুন, WhatsApp-এ নিশ্চিত করা হবে।",
+      storeWhatsapp: "", deliveryCharge: 60, minOrder: 0, freeDeliveryOver: 1000,
     },
     products, suppliers, customers, employees, sales, purchases, expenses, salaryPayments, payments,
-    quotations, accounts, cashEntries, returns, stockMoves,
+    quotations, accounts, cashEntries, returns, stockMoves, orders, cheques,
   };
 }

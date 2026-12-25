@@ -33,7 +33,10 @@ function normalize(d) {
   };
   ["products", "suppliers", "customers", "employees", "sales", "purchases", "expenses",
     "salaryPayments", "payments", "quotations", "accounts", "cashEntries", "returns", "stockMoves",
+    "orders", "cheques",
   ].forEach((k) => { if (!Array.isArray(d[k])) d[k] = []; });
+  d.products.forEach((x) => { x.online = x.online !== false; x.mrp = x.mrp ?? x.price; x.wholesale = x.wholesale ?? x.price; x.hsn = x.hsn || ""; x.brand = x.brand || ""; x.taxRate = x.taxRate ?? ""; x.extra = x.extra || {}; });
+  [...d.customers, ...d.suppliers].forEach((x) => { x.trn = x.trn || ""; x.group = x.group || ""; x.shippingAddress = x.shippingAddress || ""; x.email = x.email || ""; x.extra = x.extra || {}; });
   if (!d.accounts.length) d.accounts = [
     { id: "acc-cash", name: "নগদ ক্যাশ", type: "নগদ", opening: 0 },
     { id: "acc-bkash", name: "বিকাশ", type: "মোবাইল ব্যাংকিং", opening: 0 },
@@ -44,6 +47,37 @@ function normalize(d) {
 const logStock = (d, pid, name, qty, kind, note) => {
   if (!Array.isArray(d.stockMoves)) d.stockMoves = [];
   d.stockMoves.unshift({ id: uid("stk"), date: today(), pid, name, qty, kind, note: note || "" });
+};
+
+const extraFields = (settings, kind) => splitList(kind === "party" ? settings.partyExtraFields : settings.itemExtraFields, []);
+const downloadFile = (name, content, type = "text/csv;charset=utf-8") => {
+  const blob = new Blob(["\ufeff" + content], { type });
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+};
+const csvCell = (v) => '"' + String(v ?? "").replace(/"/g, '""') + '"';
+function parseCSV(text) {
+  const rows = []; let row = [], cell = "", quoted = false;
+  const t = String(text || "").replace(/^\ufeff/, "");
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (quoted) { if (c === '"' && t[i + 1] === '"') { cell += '"'; i++; } else if (c === '"') quoted = false; else cell += c; }
+    else if (c === '"') quoted = true;
+    else if (c === ",") { row.push(cell); cell = ""; }
+    else if (c === "\n") { row.push(cell); rows.push(row); row = []; cell = ""; }
+    else if (c !== "\r") cell += c;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter((r) => r.some((x) => String(x).trim()));
+}
+const addDays = (date, days) => { const d = new Date(date || today()); d.setDate(d.getDate() + (Number(days) || 0)); return d.toISOString().slice(0, 10); };
+const nextInvNo = (data) => {
+  const st = data.settings;
+  if (st.invNoAuto === false) return (st.invNoPrefix || "INV-") + bn(data.sales.length + 1).replace(/[০-৯]/g, (d) => "০১২৩৪৫৬৭৮৯".indexOf(d));
+  const start = Number(st.invNoStart) || 10001;
+  const prefix = st.invNoPrefix || "INV-";
+  const used = data.sales.map((x) => parseInt(String(x.no || "").replace(prefix, ""), 10)).filter(Number.isFinite);
+  return prefix + Math.max(start, ...(used.length ? used.map((x) => x + 1) : [start]));
 };
 
 // টাকার পরিমাণ কথায় (ইনভয়েসের জন্য)
@@ -132,54 +166,89 @@ export default function Home() {
   );
 
   const cur = data.settings.currency || "৳";
-  const tabs = [
-    ["dash", "📊 ড্যাশবোর্ড"], ["pos", "🧾 POS বিক্রি"], ["quote", "📝 কোটেশন"],
-    ["products", "📦 পণ্য ও স্টক"], ["purchase", "🚚 পারচেস ও সাপ্লায়ার"],
-    ["customers", "👥 কাস্টমার বাকি"], ["cash", "💰 ক্যাশ ও ব্যাংক"],
-    ["returns", "↩️ ফেরত"], ["staff", "🧑‍💼 কর্মচারী ও বেতন"], ["expenses", "💸 খরচ"],
-    ["reports", "📈 লাভ-ক্ষতি রিপোর্ট"], ["alerts", "⚠️ মেয়াদ ও স্টক সতর্কতা"],
-    ["settings", "⚙️ সেটিংস ও থিম"],
-  ];
   const alertCount = data.products.filter((p) => p.stock <= (p.low ?? 10) || daysTo(p.expiry) <= 30).length;
+  const menu = [
+    ["মূল", [["dash", "🏠", "হোম / ড্যাশবোর্ড"], ["pos", "🧾", "POS বিক্রি"]]],
+    ["বিক্রি (Sale)", [["sales", "🧾", "বিক্রি বিল"], ["payin", "💵", "পেমেন্ট-ইন"], ["salereturn", "↩️", "বিক্রি ফেরত"], ["saleorder", "📋", "বিক্রি অর্ডার"], ["quote", "📝", "কোটেশন"]]],
+    ["কেনা (Purchase)", [["purchase", "🚚", "পারচেস বিল ও সাপ্লায়ার"], ["payout", "💸", "পেমেন্ট-আউট"], ["buyreturn", "↩️", "কেনা ফেরত"], ["buyorder", "📋", "পারচেস অর্ডার"]]],
+    ["আইটেম ও পার্টি", [["products", "📦", "আইটেম ও স্টক"], ["parties", "👥", "পার্টি (কাস্টমার/সাপ্লায়ার)"], ["alerts", "⚠️", "কম স্টক ও মেয়াদ" + (alertCount ? ` (${bn(alertCount)})` : "")]]],
+    ["হিসাব", [["cash", "🏦", "ক্যাশ ও ব্যাংক"], ["cheques", "🧾", "চেক"], ["expenses", "💸", "খরচ"], ["staff", "🧑‍💼", "কর্মচারী ও বেতন"]]],
+    ["ব্যবসা", [["store", "🛍️", "অনলাইন স্টোর"], ["reports", "📊", "রিপোর্ট"], ["settings", "⚙️", "সেটিংস ও থিম"]]],
+  ];
+  const titleOf = Object.fromEntries(menu.flatMap(([, items]) => items.map(([k, ic, label]) => [k, ic + " " + label])));
+  const go = (k) => { setTab(k); if (typeof window !== "undefined") window.scrollTo({ top: 0 }); };
 
   return (
     <div className={"app theme-" + (data.settings.theme || "green")}>
-      <header className="top">
-        <div className="logo">{data.settings.logoImage ? <img src={data.settings.logoImage} alt="লোগো" /> : (data.settings.logo || "🛒")}</div>
-        <div>
-          <h1>{data.settings.shop}</h1>
-          <div className="sub">{data.settings.tagline} · {data.settings.address} · {bn(data.settings.phone)}</div>
+      <div className="erp-shell">
+        <aside className="sidebar">
+          <div className="side-brand">
+            <div className="logo">{data.settings.logoImage ? <img src={data.settings.logoImage} alt="লোগো" /> : (data.settings.logo || "🛒")}</div>
+            <div><h1>{data.settings.shop}</h1><div className="sub">{data.settings.tagline || "ERP"}</div></div>
+          </div>
+          <button className="btn gold side-new" onClick={() => go("pos")}>➕ নতুন বিক্রি</button>
+          <nav className="side-nav">
+            {menu.map(([group, items]) => (
+              <div key={group} className="side-group">
+                <div className="side-group-title">{group}</div>
+                {items.map(([k, ic, label]) => (
+                  <button key={k} className={"side-item" + (tab === k ? " on" : "")} onClick={() => go(k)}>
+                    <span className="side-ic">{ic}</span><span>{label}</span>
+                  </button>
+                ))}
+              </div>
+            ))}
+          </nav>
+          <div className="side-foot">
+            <div>{bn(data.settings.phone || "")}</div>
+            <div className="muted">{data.settings.address || ""}</div>
+          </div>
+        </aside>
+        <div className="erp-main">
+          <header className="topbar">
+            <div>
+              <div className="page-title">{titleOf[tab] || data.settings.shop}</div>
+              <div className="muted">{data.settings.shop} · {bn(today())}</div>
+            </div>
+            <div className="sp" />
+            <select aria-label="থিম বদলান" value={data.settings.theme || "green"} style={{ width: 140, flex: "none" }}
+              onChange={(e) => update((d) => { d.settings.theme = e.target.value; }, "🎨 থিম বদলে গেছে")}>
+              {THEMES.map(([k, label]) => <option key={k} value={k}>{label} থিম</option>)}
+            </select>
+            <button className="btn gold" onClick={() => go("pos")}>🧾 বিক্রি</button>
+            <button className="btn light" onClick={async () => { await fetch("/api/login", { method: "DELETE" }); setAuthed(false); setData(null); }}>লগআউট</button>
+          </header>
+          <main className="wrap">
+            {tab === "dash" && <Dashboard data={data} cur={cur} go={go} />}
+            {tab === "pos" && <POS data={data} cur={cur} update={update} toast={showToast} />}
+            {tab === "sales" && <SalesHistory data={data} cur={cur} update={update} toast={showToast} standalone />}
+            {tab === "payin" && <PaymentsPage data={data} cur={cur} update={update} toast={showToast} kind="in" go={go} />}
+            {tab === "payout" && <PaymentsPage data={data} cur={cur} update={update} toast={showToast} kind="out" go={go} />}
+            {tab === "salereturn" && <Returns data={data} cur={cur} update={update} toast={showToast} onlyType="বিক্রি ফেরত" />}
+            {tab === "buyreturn" && <Returns data={data} cur={cur} update={update} toast={showToast} onlyType="কেনা ফেরত" />}
+            {tab === "saleorder" && <Orders data={data} cur={cur} update={update} toast={showToast} type="বিক্রি অর্ডার" />}
+            {tab === "buyorder" && <Orders data={data} cur={cur} update={update} toast={showToast} type="পারচেস অর্ডার" />}
+            {tab === "quote" && <Quotations data={data} cur={cur} update={update} toast={showToast} />}
+            {tab === "products" && <Products data={data} cur={cur} update={update} toast={showToast} />}
+            {tab === "purchase" && <Purchase data={data} cur={cur} update={update} toast={showToast} />}
+            {tab === "parties" && <Parties data={data} cur={cur} update={update} toast={showToast} go={go} />}
+            {tab === "customers" && <Customers data={data} cur={cur} update={update} toast={showToast} />}
+            {tab === "cash" && <CashBook data={data} cur={cur} update={update} toast={showToast} />}
+            {tab === "cheques" && <Cheques data={data} cur={cur} update={update} toast={showToast} />}
+            {tab === "staff" && <Staff data={data} cur={cur} update={update} toast={showToast} />}
+            {tab === "expenses" && <Expenses data={data} cur={cur} update={update} toast={showToast} />}
+            {tab === "store" && <OnlineStore data={data} cur={cur} update={update} toast={showToast} />}
+            {tab === "reports" && <Reports data={data} cur={cur} />}
+            {tab === "alerts" && <Alerts data={data} cur={cur} go={go} />}
+            {tab === "settings" && <Settings data={data} update={update} toast={showToast} reload={load} dbInfo={dbInfo} />}
+          </main>
+          <nav className="bottom-nav">
+            {[["dash", "🏠", "হোম"], ["reports", "📊", "ড্যাশবোর্ড"], ["products", "📦", "আইটেম"], ["parties", "👥", "পার্টি"], ["settings", "☰", "মেনু"]].map(([k, ic, label]) => (
+              <button key={k} className={tab === k ? "on" : ""} onClick={() => go(k)}><span>{ic}</span>{label}</button>
+            ))}
+          </nav>
         </div>
-        <div className="sp" />
-        <select aria-label="থিম বদলান" value={data.settings.theme || "green"} style={{ width: 150, flex: "none" }}
-          onChange={(e) => update((d) => { d.settings.theme = e.target.value; }, "🎨 থিম বদলে গেছে")}>
-          {THEMES.map(([k, label]) => <option key={k} value={k}>{label} থিম</option>)}
-        </select>
-        <button className="btn gold" onClick={() => setTab("pos")}>🧾 নতুন বিক্রি</button>
-        <button className="btn ghost" onClick={async () => { await fetch("/api/login", { method: "DELETE" }); setAuthed(false); setData(null); }}>লগআউট</button>
-      </header>
-      <nav className="tabs">
-        {tabs.map(([k, label]) => (
-          <button key={k} className={"tab" + (tab === k ? " on" : "")} onClick={() => setTab(k)}>
-            {label}{k === "alerts" && alertCount > 0 ? ` (${bn(alertCount)})` : ""}
-          </button>
-        ))}
-      </nav>
-      <main className="wrap">
-        {tab === "dash" && <Dashboard data={data} cur={cur} go={setTab} />}
-        {tab === "pos" && <POS data={data} cur={cur} update={update} toast={showToast} />}
-        {tab === "quote" && <Quotations data={data} cur={cur} update={update} toast={showToast} />}
-        {tab === "products" && <Products data={data} cur={cur} update={update} toast={showToast} />}
-        {tab === "purchase" && <Purchase data={data} cur={cur} update={update} toast={showToast} />}
-        {tab === "customers" && <Customers data={data} cur={cur} update={update} toast={showToast} />}
-        {tab === "cash" && <CashBook data={data} cur={cur} update={update} toast={showToast} />}
-        {tab === "returns" && <Returns data={data} cur={cur} update={update} toast={showToast} />}
-        {tab === "staff" && <Staff data={data} cur={cur} update={update} toast={showToast} />}
-        {tab === "expenses" && <Expenses data={data} cur={cur} update={update} toast={showToast} />}
-        {tab === "reports" && <Reports data={data} cur={cur} />}
-        {tab === "alerts" && <Alerts data={data} cur={cur} go={setTab} />}
-        {tab === "settings" && <Settings data={data} update={update} toast={showToast} reload={load} dbInfo={dbInfo} />}
-      </main>
+      </div>
       {toast && <div className="toast">{toast}</div>}
     </div>
   );
@@ -259,9 +328,20 @@ function Dashboard({ data, cur, go }) {
         <button onClick={() => go("pos")}><span>🧾</span>নতুন বিক্রি</button>
         <button onClick={() => go("purchase")}><span>🚚</span>নতুন পারচেস</button>
         <button onClick={() => go("quote")}><span>📝</span>কোটেশন</button>
+        <button onClick={() => go("store")}><span>🛍️</span>অনলাইন স্টোর</button>
+        <button onClick={() => go("parties")}><span>👥</span>পার্টি</button>
+        <button onClick={() => go("cheques")}><span>🧾</span>চেক</button>
         <button onClick={() => go("products")}><span>📦</span>স্টক দেখুন</button>
         <button onClick={() => go("cash")}><span>💰</span>ক্যাশ হিসাব</button>
         <button onClick={() => go("reports")}><span>📈</span>লাভ-লস</button>
+      </div>
+      <div className="card erp-summary">
+        <div><span>আজ বিক্রি</span><b>{money(sum(todaySales, (s) => s.total), cur)}</b></div>
+        <div><span>আজ পারচেস</span><b>{money(sum((data.purchases || []).filter((x) => x.date === t), (x) => Number(x.total) || 0), cur)}</b></div>
+        <div><span>আজ খরচ</span><b>{money(sum(data.expenses.filter((x) => x.date === t), (x) => x.amount), cur)}</b></div>
+        <div><span>পাবো (কাস্টমার বাকি)</span><b style={{ color: "#d97706" }}>{money(custDue, cur)}</b></div>
+        <div><span>দেবো (সাপ্লায়ার দেনা)</span><b style={{ color: "#dc2626" }}>{money(supDue, cur)}</b></div>
+        <div><span>ক্যাশ ও ব্যাংক</span><b style={{ color: "#1d4ed8" }}>{money(cashBalance, cur)}</b></div>
       </div>
       <div className="grid g4">
         <div className="card kpi"><div className="t">আজকের বিক্রি ({bn(todaySales.length)}টি বিল)</div><div className="n">{money(sum(todaySales, (s) => s.total), cur)}</div></div>
@@ -326,6 +406,7 @@ function POS({ data, cur, update, toast }) {
   const [invoice, setInvoice] = useState(null);
   const [showSug, setShowSug] = useState(false);
   const [hi, setHi] = useState(0);
+  const [customItem, setCustomItem] = useState(null);
   const scanRef = useRef(null);
 
   const cats = ["সব", ...new Set(data.products.map((p) => p.cat))];
@@ -339,7 +420,9 @@ function POS({ data, cur, update, toast }) {
     : [];
   const selCustomer = data.customers.find((c) => c.id === customerId);
   const prevDue = selCustomer ? (selCustomer.due || 0) : 0;
-  const lines = cart.map((c) => ({ ...c, p: data.products.find((p) => p.id === c.pid) }))
+  const lines = cart.map((c) => c.custom
+    ? { ...c, p: { id: c.pid, name: c.name, unit: c.unit || "পিস", price: c.price, cost: c.cost || 0, stock: 999999 } }
+    : { ...c, p: data.products.find((p) => p.id === c.pid) })
     .filter((l) => l.p).map((l) => ({ ...l, price: l.price ?? l.p.price }));
   const subtotal = lines.reduce((a, l) => a + l.qty * l.price, 0);
   const discountNum = Math.min(Math.max(0, Number(discount) || 0), subtotal);
@@ -399,19 +482,22 @@ function POS({ data, cur, update, toast }) {
     if (payType === "ক্রেডিট" && !customerId) { toast("⚠️ ক্রেডিট (বাকি) দিতে আগে কাস্টমার বেছে নিন"); return; }
     const cust = data.customers.find((c) => c.id === customerId);
     const inv = {
-      id: uid("inv"), no: "INV-" + (10000 + data.sales.length + 1), date: invDate || today(),
+      id: uid("inv"), no: nextInvNo(data), date: invDate || today(),
+      dueDate: addDays(invDate || today(), data.settings.dueDays), dueTerms: data.settings.dueTerms || "",
+      customerTrn: cust ? (cust.trn || "") : (guest.trn || ""),
+      shippingAddress: cust ? (cust.shippingAddress || "") : (guest.shippingAddress || ""),
       customerId, customer: cust ? cust.name : (guest.name.trim() || "সাধারণ ক্রেতা"),
       customerPhone: cust ? cust.phone : guest.phone, customerAddress: cust ? cust.address : guest.address,
-      items: lines.map((l) => ({ pid: l.p.id, name: l.p.name, qty: l.qty, unit: l.p.unit, price: l.price, cost: l.p.cost })),
+      items: lines.map((l) => ({ pid: l.custom ? "" : l.p.id, name: l.p.name, qty: l.qty, unit: l.p.unit, price: l.price, cost: l.p.cost, custom: !!l.custom, taxRate: l.custom ? "" : (l.p.taxRate ?? "") })),
       subtotal, discount: discountNum, vat: vatAmt, total, paid: paidNum, due,
       prevDue: cust ? (cust.due || 0) : 0,
       totalDueAfter: cust ? (cust.due || 0) + due : due,
       payType, pay: payType === "ক্রেডিট" && paidNum === 0 ? "বাকি" : pay,
     };
     update((d) => {
-      lines.forEach((l) => { const p = d.products.find((x) => x.id === l.p.id); if (p) p.stock = Math.max(0, p.stock - l.qty); logStock(d, l.p.id, l.p.name, -l.qty, "বিক্রি", inv.no); });
+      lines.forEach((l) => { if (l.custom) return; const p = d.products.find((x) => x.id === l.p.id); if (p) p.stock = Math.max(0, p.stock - l.qty); logStock(d, l.p.id, l.p.name, -l.qty, "বিক্রি", inv.no); });
       if (cust && due > 0) { const c = d.customers.find((x) => x.id === cust.id); if (c) c.due += due; }
-      if (cust) { const c = d.customers.find((x) => x.id === cust.id); const rate = Number(d.settings.pointsRate) || 100; if (c && rate > 0) c.points = (c.points || 0) + Math.floor(total / rate); }
+      if (cust && d.settings.loyaltyPoints) { const c = d.customers.find((x) => x.id === cust.id); const rate = Number(d.settings.pointsRate) || 100; if (c && rate > 0) c.points = (c.points || 0) + Math.floor(total / rate); }
       d.sales.unshift(inv);
     }, "✅ বিক্রি সম্পন্ন — " + money(total, cur));
     setInvoice(inv);
@@ -482,6 +568,9 @@ function POS({ data, cur, update, toast }) {
         <button className="btn light" style={{ width: "100%", marginTop: 12 }}
           onClick={() => { if (scanRef.current) { scanRef.current.focus(); scanRef.current.scrollIntoView({ behavior: "smooth", block: "center" }); } }}>
           ➕ একটার পর একটা আইটেম যোগ করুন</button>
+        <button className="btn gold" style={{ width: "100%", marginTop: 8 }}
+          onClick={() => setCustomItem({ name: "", qty: 1, price: "", cost: "", unit: splitList(data.settings.units, ["পিস"])[0] || "পিস", saveToStock: true, cat: splitList(data.settings.categories, CATS)[0] || "অন্যান্য" })}>
+          ✏️ নিজের মতো করে নতুন আইটেম যোগ করুন</button>
         <div className="row" style={{ marginTop: 12 }}>
           <div><label>ইনভয়েসের তারিখ</label><input type="date" value={invDate} onChange={(e) => setInvDate(e.target.value)} /></div>
         </div>
@@ -503,6 +592,8 @@ function POS({ data, cur, update, toast }) {
               <Field label="কাস্টমারের নাম (ইনভয়েসে যাবে)"><input value={guest.name} onChange={(e) => setGuest({ ...guest, name: e.target.value })} placeholder="সাধারণ ক্রেতা" /></Field>
               <Field label="মোবাইল"><input value={guest.phone} onChange={(e) => setGuest({ ...guest, phone: e.target.value })} /></Field>
               <Field label="ঠিকানা" full><input value={guest.address} onChange={(e) => setGuest({ ...guest, address: e.target.value })} /></Field>
+              {data.settings.partyTrn && <Field label="TRN নম্বর"><input value={guest.trn || ""} onChange={(e) => setGuest({ ...guest, trn: e.target.value })} placeholder="Tax Registration No." /></Field>}
+              {data.settings.partyShipping && <Field label="শিপিং / ডেলিভারির ঠিকানা"><input value={guest.shippingAddress || ""} onChange={(e) => setGuest({ ...guest, shippingAddress: e.target.value })} /></Field>}
             </div>
           )}
         </div>
@@ -532,6 +623,39 @@ function POS({ data, cur, update, toast }) {
         {change > 0 && <div className="total-line" style={{ color: "#0b6e3f", fontWeight: 700 }}><span>ফেরত দিতে হবে</span><span>{money(change, cur)}</span></div>}
         <button className="btn" style={{ width: "100%", padding: 15, fontSize: 18, marginTop: 12 }} onClick={checkout} disabled={!lines.length}>✅ বিক্রি সম্পন্ন করুন</button>
       </div>
+      {customItem && (
+        <Modal title="✏️ নিজের মতো করে আইটেম যোগ" onClose={() => setCustomItem(null)}>
+          <div className="fgrid">
+            <Field label="আইটেমের নাম *" full><input autoFocus value={customItem.name} onChange={(e) => setCustomItem({ ...customItem, name: e.target.value })} placeholder="যেকোনো নাম লিখুন" /></Field>
+            <Field label="পরিমাণ"><input type="number" min="0" value={customItem.qty} onChange={(e) => setCustomItem({ ...customItem, qty: e.target.value })} /></Field>
+            <Field label="একক"><select value={customItem.unit} onChange={(e) => setCustomItem({ ...customItem, unit: e.target.value })}>{splitList(data.settings.units, ["পিস"]).map((u) => <option key={u}>{u}</option>)}</select></Field>
+            <Field label={"বিক্রি দাম (" + cur + ")"}><input type="number" min="0" value={customItem.price} onChange={(e) => setCustomItem({ ...customItem, price: e.target.value })} /></Field>
+            <Field label={"কেনা দাম (" + cur + ") — লাভ হিসাবের জন্য"}><input type="number" min="0" value={customItem.cost} onChange={(e) => setCustomItem({ ...customItem, cost: e.target.value })} /></Field>
+            <Field label="শ্রেণি (স্টকে সেভ হলে)"><select value={customItem.cat} onChange={(e) => setCustomItem({ ...customItem, cat: e.target.value })}>{splitList(data.settings.categories, CATS).map((c) => <option key={c}>{c}</option>)}</select></Field>
+            <Field label="স্টকে সেভ করব?">
+              <select value={customItem.saveToStock ? "হ্যাঁ" : "না"} onChange={(e) => setCustomItem({ ...customItem, saveToStock: e.target.value === "হ্যাঁ" })}>
+                <option>হ্যাঁ</option><option>না</option></select></Field>
+          </div>
+          <p className="muted">“স্টকে সেভ” হ্যাঁ হলে আইটেমটা পণ্যের তালিকায় যোগ হয়ে যাবে, পরে আবার ব্যবহার করতে পারবেন। না হলে শুধু এই বিলেই থাকবে।</p>
+          <div className="row">
+            <button className="btn" onClick={() => {
+              if (!customItem.name.trim()) { toast("আইটেমের নাম দিন"); return; }
+              const qty = Math.max(1, Number(customItem.qty) || 1);
+              const price = Number(customItem.price) || 0, cost = Number(customItem.cost) || 0;
+              if (customItem.saveToStock) {
+                const np = { id: uid("p"), name: customItem.name.trim(), cat: customItem.cat, barcode: "880" + Math.floor(100000000 + Math.random() * 900000000), cost, price, stock: qty, unit: customItem.unit, expiry: "2099-12-31", low: Number(data.settings.defaultLow) || 10, online: true, mrp: price, wholesale: price, hsn: "", brand: "", taxRate: "", extra: {} };
+                update((d) => { d.products.unshift(np); }, "✅ নতুন আইটেম স্টকে যোগ হয়েছে");
+                setCart((c) => [...c, { pid: np.id, qty, price }]);
+              } else {
+                setCart((c) => [...c, { pid: uid("custom"), custom: true, name: customItem.name.trim(), unit: customItem.unit, qty, price, cost }]);
+                toast("✅ আইটেম কার্টে যোগ হয়েছে");
+              }
+              setCustomItem(null);
+            }}>➕ কার্টে যোগ করুন</button>
+            <button className="btn light" onClick={() => setCustomItem(null)}>বাতিল</button>
+          </div>
+        </Modal>
+      )}
       {invoice && <InvoiceModal inv={invoice} data={data} cur={cur} onClose={() => setInvoice(null)} />}
       <SalesHistory data={data} cur={cur} update={update} toast={toast} />
     </div>
@@ -561,63 +685,84 @@ const payTypeOf = (x) => x.payType || ((Number(x.due) || 0) > 0 ? "ক্রে�
 
 function InvoiceModal({ inv, data, cur, onClose }) {
   const s = data.settings;
+  const icur = s.invCurrency || cur;
   const cust = data.customers.find((c) => c.id === inv.customerId);
   const subtotal = inv.subtotal ?? inv.items.reduce((a, i) => a + i.qty * i.price, 0);
-  // নতুন বিলে আগের বাকি বিলের সঙ্গেই সেভ থাকে; পুরনো বিলে কাস্টমারের বর্তমান বাকি দেখানো হয়
   const prevDue = inv.prevDue ?? (cust ? Math.max(0, (cust.due || 0) - (inv.due || 0)) : 0);
   const totalDueAfter = inv.totalDueAfter ?? prevDue + (inv.due || 0);
   const unitOf = (i) => i.unit || data.products.find((x) => x.id === i.pid)?.unit || "পিস";
+  const totalQty = inv.items.reduce((a, i) => a + (Number(i.qty) || 0), 0);
+  const paidFull = (Number(inv.due) || 0) <= 0;
+  const vatPct = s.vat ? bn(s.vat) + "%" : "—";
   const body = (
-    <div className="invoice a4">
-      <CompanyHead s={s} title="ইনভয়েস" titleEn="INVOICE" />
+    <div className="invoice a4 tax-invoice">
+      {s.showPaidStamp && paidFull && <div className="paid-stamp">PAID<br /><small>পরিশোধিত</small></div>}
+      <div className="tax-title">{s.taxInvoice ? "Tax Invoice" : "Invoice"}<span>{s.taxInvoice ? "ট্যাক্স ইনভয়েস" : "ইনভয়েস"}</span></div>
+      <CompanyHead s={s} title={s.taxInvoice ? "ট্যাক্স ইনভয়েস" : "ইনভয়েস"} titleEn={s.taxInvoice ? "TAX INVOICE" : "INVOICE"} />
+      {(s.trn || s.license) && <div className="inv-trn">TRN / ট্যাক্স নম্বর: <b>{bn(s.trn || s.license)}</b></div>}
       <div className="inv-meta">
         <div className="inv-cust">
-          <div className="inv-label">ক্রেতা / কাস্টমার</div>
+          <div className="inv-label">Bill To / ক্রেতা</div>
           <div className="inv-cust-name">{inv.customer}</div>
           {(inv.customerPhone || cust?.phone) && <div>মোবাইল: {bn(inv.customerPhone || cust.phone)}</div>}
           {(inv.customerAddress || cust?.address) && <div>ঠিকানা: {inv.customerAddress || cust.address}</div>}
+          {s.partyTrn && (inv.customerTrn || cust?.trn) && <div>TRN: <b>{bn(inv.customerTrn || cust.trn)}</b></div>}
+          {s.partyShipping && (inv.shippingAddress || cust?.shippingAddress) && <div>শিপিং ঠিকানা: {inv.shippingAddress || cust.shippingAddress}</div>}
         </div>
         <div className="inv-no">
-          <div><span>বিল নং:</span> <b>{bn(inv.no)}</b></div>
-          <div><span>তারিখ:</span> <b>{bn(inv.date)}</b></div>
+          <div className="inv-label">Invoice Details</div>
+          <div><span>নং / No:</span> <b>{bn(inv.no)}</b></div>
+          <div><span>তারিখ / Date:</span> <b>{bn(inv.date)}</b></div>
+          {inv.dueDate && <div><span>পরিশোধের শেষ তারিখ:</span> <b>{bn(inv.dueDate)}</b></div>}
+          {(inv.dueTerms || s.dueTerms) && <div><span>শর্ত:</span> <b>{inv.dueTerms || s.dueTerms}</b></div>}
           <div><span>পেমেন্ট:</span> <b>{payTypeOf(inv) === "ক্রেডিট" ? "📒 ক্রেডিট (বাকি)" : "💵 ক্যাশ"}</b></div>
           <div><span>মাধ্যম:</span> <b>{inv.pay}</b></div>
+          <div><span>মুদ্রা:</span> <b>{icur}</b></div>
         </div>
       </div>
       <table className="inv-table">
         <thead><tr>
-          <th style={{ width: 44 }}>ক্রম</th><th>আইটেম / পণ্যের নাম</th>
-          <th className="num" style={{ width: 110 }}>পরিমাণ</th>
-          <th className="num" style={{ width: 120 }}>একক দাম</th>
-          <th className="num" style={{ width: 130 }}>মোট টাকা</th>
+          <th style={{ width: 40 }}>#</th><th>Item Name / আইটেমের নাম</th>
+          <th className="num" style={{ width: 100 }}>Quantity / পরিমাণ</th>
+          {s.qtyUnitSeparate && <th style={{ width: 80 }}>Unit / একক</th>}
+          <th className="num" style={{ width: 115 }}>Price/Unit</th>
+          <th className="num" style={{ width: 75 }}>VAT %</th>
+          <th className="num" style={{ width: 125 }}>Amount</th>
         </tr></thead>
         <tbody>
           {inv.items.map((i, k) => (
             <tr key={k}>
-              <td>{bn(k + 1)}</td><td><b>{i.name}</b></td>
-              <td className="num">{bn(i.qty)} {unitOf(i)}</td>
-              <td className="num">{money(i.price, cur)}</td>
-              <td className="num"><b>{money(i.qty * i.price, cur)}</b></td>
+              <td>{bn(k + 1)}</td><td><b>{i.name}</b>{i.custom ? <small className="muted"> (নিজের আইটেম)</small> : null}</td>
+              <td className="num">{bn(i.qty)}{s.qtyUnitSeparate ? "" : " " + unitOf(i)}</td>
+              {s.qtyUnitSeparate && <td>{unitOf(i)}</td>}
+              <td className="num">{money(i.price, icur)}</td>
+              <td className="num">{i.taxRate !== "" && i.taxRate != null ? bn(i.taxRate) + "%" : vatPct}</td>
+              <td className="num"><b>{money(i.qty * i.price, icur)}</b></td>
             </tr>
           ))}
+          <tr className="inv-total-row"><td></td><td><b>Total / মোট</b></td>
+            <td className="num"><b>{s.showTotalQty ? bn(totalQty) : ""}</b></td>
+            {s.qtyUnitSeparate && <td></td>}<td></td><td></td>
+            <td className="num"><b>{money(subtotal, icur)}</b></td></tr>
         </tbody>
       </table>
       <div className="inv-bottom">
         <div className="inv-words">
-          <div className="inv-label">কথায় (সর্বমোট)</div>
-          <div>{bnWords(inv.total)} টাকা মাত্র</div>
-          <div className="inv-barcode"><Barcode code={inv.no.replace(/\D/g, "")} h={36} /></div>
+          <div className="inv-label">Invoice Amount in words / কথায়</div>
+          <div>{bnWords(inv.total)} {icur === "৳" ? "টাকা" : icur} মাত্র</div>
+          <div className="inv-barcode"><Barcode code={String(inv.no).replace(/\D/g, "")} h={36} /></div>
         </div>
         <div className="inv-totals">
-          <div className="total-line"><span>সাবটোটাল</span><span>{money(subtotal, cur)}</span></div>
-          <div className="total-line"><span>ডিসকাউন্ট</span><span>−{money(inv.discount || 0, cur)}</span></div>
-          {inv.vat > 0 && <div className="total-line"><span>ভ্যাট</span><span>{money(inv.vat, cur)}</span></div>}
-          <div className="total-line grand"><span>সর্বমোট</span><span>{money(inv.total, cur)}</span></div>
-          <div className="total-line"><span>পেমেন্টের ধরন</span><b>{payTypeOf(inv) === "ক্রেডিট" ? "📒 ক্রেডিট (বাকি)" : "💵 ক্যাশ পেমেন্ট"}</b></div>
-          <div className="total-line"><span>জমা দিলেন ({inv.pay})</span><span>{money(inv.paid, cur)}</span></div>
-          <div className="total-line"><span>এই বিলে বাকি</span><span>{money(inv.due || 0, cur)}</span></div>
-          <div className="total-line inv-prev"><span>আগের বাকি</span><span>{money(prevDue, cur)}</span></div>
-          <div className="total-line inv-due-total"><span>সব মিলিয়ে মোট বাকি</span><span>{money(totalDueAfter, cur)}</span></div>
+          <div className="total-line"><span>সাবটোটাল</span><span>{money(subtotal, icur)}</span></div>
+          <div className="total-line"><span>ডিসকাউন্ট</span><span>−{money(inv.discount || 0, icur)}</span></div>
+          {inv.vat > 0 && <div className="total-line"><span>VAT / ভ্যাট</span><span>{money(inv.vat, icur)}</span></div>}
+          <div className="total-line grand"><span>Total / সর্বমোট</span><span>{money(inv.total, icur)}</span></div>
+          <div className="total-line"><span>Received / জমা ({inv.pay})</span><span>{money(inv.paid, icur)}</span></div>
+          {s.showBalanceDue && <>
+            <div className="total-line"><span>Balance / এই বিলে বাকি</span><span>{money(inv.due || 0, icur)}</span></div>
+            <div className="total-line inv-prev"><span>আগের বাকি</span><span>{money(prevDue, icur)}</span></div>
+            <div className="total-line inv-due-total"><span>সব মিলিয়ে মোট বাকি</span><span>{money(totalDueAfter, icur)}</span></div>
+          </>}
         </div>
       </div>
       {(s.paymentInfo || s.terms) && (
@@ -627,26 +772,26 @@ function InvoiceModal({ inv, data, cur, onClose }) {
         </div>
       )}
       <div className="inv-sign">
-        <div><div className="inv-sign-line" />ক্রেতার স্বাক্ষর</div>
-        <div><div className="inv-sign-line" />বিক্রেতার স্বাক্ষর</div>
+        <div><div className="inv-sign-line" />Customer's Seal &amp; Signature<br />ক্রেতার স্বাক্ষর</div>
+        <div><div className="inv-sign-line" />For: {s.shop}<br />Authorized Signatory / বিক্রেতার স্বাক্ষর</div>
       </div>
       <div className="inv-footer">{s.footer}</div>
     </div>
   );
   return (
-    <Modal title="🧾 A4 ইনভয়েস" onClose={onClose} wide>
+    <Modal title="🧾 Tax Invoice — A4 / PDF" onClose={onClose} wide>
       <div className="inv-scroll">{body}</div>
       <div id="print-area">{body}</div>
       <div className="row" style={{ marginTop: 14 }}>
-        <button className="btn" onClick={() => window.print()}>🖨️ A4 প্রিন্ট করুন</button>
+        <button className="btn" onClick={() => window.print()}>🖨️ A4 প্রিন্ট / PDF সেভ</button>
         <button className="btn light" onClick={onClose}>বন্ধ করুন</button>
       </div>
-      <p className="muted" style={{ marginBottom: 0 }}>প্রিন্টের সময় কাগজের সাইজ <b>A4</b> বেছে নিন।</p>
+      <p className="muted" style={{ marginBottom: 0 }}>প্রিন্টের সময় কাগজ <b>ISO A4</b> বেছে “Save as PDF” দিলেই PDF হয়ে যাবে।</p>
     </Modal>
   );
 }
 
-function SalesHistory({ data, cur, update, toast }) {
+function SalesHistory({ data, cur, update, toast, standalone }) {
   const [view, setView] = useState(null);
   const cancel = (s) => {
     if (!confirm("এই বিক্রি বাতিল করবেন? স্টক ফেরত যাবে।")) return;
@@ -658,7 +803,7 @@ function SalesHistory({ data, cur, update, toast }) {
   };
   return (
     <div className="card" style={{ gridColumn: "1/-1" }}>
-      <h3>🧾 বিক্রির ইতিহাস</h3>
+      <h3>🧾 {standalone ? "বিক্রি বিল (Sale Bills)" : "বিক্রির ইতিহাস"}</h3>
       <div className="tblwrap"><table><thead><tr><th>বিল নং</th><th>তারিখ</th><th>ক্রেতা</th><th>পণ্য</th><th>পেমেন্ট</th><th className="num">মোট</th><th className="num">বাকি</th><th></th></tr></thead>
         <tbody>{data.sales.slice(0, 30).map((s) => (
           <tr key={s.id}><td>{bn(s.no)}</td><td>{bn(s.date)}</td><td>{s.customer}</td>
@@ -681,11 +826,53 @@ function Products({ data, cur, update, toast }) {
   const [edit, setEdit] = useState(null);
   const [labels, setLabels] = useState(null);
   const [adjust, setAdjust] = useState(null);
+  const [onlyLow, setOnlyLow] = useState(false);
+  const [pnl, setPnl] = useState(null);
+  const importRef = useRef(null);
   const settingCats = splitList(data.settings.categories, CATS);
   const settingUnits = splitList(data.settings.units, ["পিস", "কেজি", "লিটার", "প্যাকেট"]);
   const cats = ["সব", ...new Set([...settingCats, ...data.products.map((p) => p.cat)])];
-  const list = data.products.filter((p) => (cat === "সব" || p.cat === cat) && (p.name.includes(q) || p.barcode.includes(q)));
-  const blank = { id: "", name: "", cat: settingCats[0] || "মুদি", barcode: "880" + Math.floor(100000000 + Math.random() * 900000000), cost: "", price: "", stock: "", unit: settingUnits[0] || "পিস", expiry: "", low: Number(data.settings.defaultLow) || 10 };
+  const list = data.products.filter((p) => (cat === "সব" || p.cat === cat) && (!onlyLow || p.stock <= (p.low ?? 10)) && (p.name.includes(q) || p.barcode.includes(q) || (p.brand || "").includes(q)));
+  const itemPnl = (prod) => {
+    let qty = 0, rev = 0, profit = 0, buyQty = 0, buyAmt = 0;
+    data.sales.forEach((x) => x.items.forEach((i) => { if (i.pid === prod.id || i.name === prod.name) { qty += i.qty; rev += i.qty * i.price; profit += i.qty * (i.price - i.cost); } }));
+    (data.purchases || []).forEach((x) => x.items.forEach((i) => { if (i.pid === prod.id) { buyQty += i.qty; buyAmt += i.qty * i.cost; } }));
+    return { qty, rev, profit, buyQty, buyAmt };
+  };
+  const exportItems = () => {
+    const fields = extraFields(data.settings, "item");
+    const head = ["নাম", "শ্রেণি", "বারকোড", "ব্র্যান্ড", "HSN/SAC", "কেনা দাম", "বিক্রি দাম", "MRP", "পাইকারি দাম", "ভ্যাট %", "স্টক", "একক", "মেয়াদ", "কম স্টক সীমা", "অনলাইনে আছে", ...fields];
+    const rows = data.products.map((x) => [x.name, x.cat, x.barcode, x.brand || "", x.hsn || "", x.cost, x.price, x.mrp ?? x.price, x.wholesale ?? x.price, x.taxRate ?? "", x.stock, x.unit, x.expiry, x.low, x.online === false ? "না" : "হ্যাঁ", ...fields.map((f) => (x.extra || {})[f] || "")]);
+    downloadFile("smart-bazar-items.csv", [head, ...rows].map((r) => r.map(csvCell).join(",")).join("\n"));
+    toast("⬇️ আইটেম এক্সপোর্ট হয়েছে (CSV/Excel)");
+  };
+  const importItems = (file) => {
+    if (!file) return;
+    file.text().then((text) => {
+      const rows = parseCSV(text);
+      if (rows.length < 2) { toast("⚠️ ফাইলে আইটেম পাওয়া যায়নি"); return; }
+      const head = rows[0].map((h) => String(h).trim());
+      const idx = (names) => head.findIndex((h) => names.some((n) => h.toLowerCase().includes(n)));
+      const ix = { name: idx(["নাম", "name", "item"]), cat: idx(["শ্রেণি", "category"]), barcode: idx(["বারকোড", "barcode"]), brand: idx(["ব্র্যান্ড", "brand"]), hsn: idx(["hsn"]), cost: idx(["কেনা", "purchase", "cost"]), price: idx(["বিক্রি", "sale", "price"]), mrp: idx(["mrp"]), wholesale: idx(["পাইকারি", "wholesale"]), tax: idx(["ভ্যাট", "vat", "tax"]), stock: idx(["স্টক", "stock", "qty"]), unit: idx(["একক", "unit"]), expiry: idx(["মেয়াদ", "expiry"]) };
+      if (ix.name < 0) { toast("⚠️ প্রথম সারিতে ‘নাম’ কলাম লাগবে — এক্সপোর্ট করা ফাইলটাই নমুনা"); return; }
+      const fields = extraFields(data.settings, "item");
+      let added = 0, updated = 0;
+      const incoming = rows.slice(1).map((r) => {
+        const get = (k) => ix[k] >= 0 ? String(r[ix[k]] || "").trim() : "";
+        const num = (k) => Number(get(k).replace(/[^0-9.\-]/g, "")) || 0;
+        const extra = {}; fields.forEach((f) => { const i = head.indexOf(f); if (i >= 0) extra[f] = r[i] || ""; });
+        return { name: get("name"), cat: get("cat") || "অন্যান্য", barcode: get("barcode"), brand: get("brand"), hsn: get("hsn"), cost: num("cost"), price: num("price"), mrp: num("mrp"), wholesale: num("wholesale"), taxRate: get("tax"), stock: num("stock"), unit: get("unit") || "পিস", expiry: get("expiry") || "2099-12-31", extra };
+      }).filter((x) => x.name);
+      update((d) => {
+        incoming.forEach((inc) => {
+          const ex = d.products.find((x) => (inc.barcode && x.barcode === inc.barcode) || x.name === inc.name);
+          if (ex) { Object.assign(ex, { ...inc, barcode: inc.barcode || ex.barcode, mrp: inc.mrp || ex.mrp, wholesale: inc.wholesale || ex.wholesale }); updated++; }
+          else { d.products.unshift({ ...inc, id: uid("p"), barcode: inc.barcode || ("880" + Math.floor(100000000 + Math.random() * 900000000)), mrp: inc.mrp || inc.price, wholesale: inc.wholesale || inc.price, low: Number(d.settings.defaultLow) || 10, online: true }); added++; }
+        });
+      }, `✅ ইমপোর্ট শেষ — নতুন ${bn(added)}টি, আপডেট ${bn(updated)}টি`);
+    }).catch(() => toast("⚠️ ফাইল পড়া যায়নি"));
+  };
+  const blank = { id: "", name: "", cat: settingCats[0] || "মুদি", barcode: "880" + Math.floor(100000000 + Math.random() * 900000000), cost: "", price: "", stock: "", unit: settingUnits[0] || "পিস", expiry: "", low: Number(data.settings.defaultLow) || 10, brand: "", hsn: "", mrp: "", wholesale: "", taxRate: "", online: true, extra: {}, newFieldName: "", newFieldValue: "" };
   const saveAdjust = () => {
     const qty = Number(adjust.qty) || 0;
     if (!qty) { toast("কত বাড়বে/কমবে লিখুন (কমাতে মাইনাস দিন)"); return; }
@@ -698,7 +885,10 @@ function Products({ data, cur, update, toast }) {
   };
   const save = () => {
     if (!edit.name.trim()) { toast("পণ্যের নাম দিন"); return; }
-    const p = { ...edit, cost: Number(edit.cost) || 0, price: Number(edit.price) || 0, stock: Number(edit.stock) || 0, low: Number(edit.low) || 10, expiry: edit.expiry || "2099-12-31" };
+    const extra = { ...(edit.extra || {}) };
+    if (edit.newFieldName && edit.newFieldName.trim()) extra[edit.newFieldName.trim()] = edit.newFieldValue || "";
+    const p = { ...edit, extra, cost: Number(edit.cost) || 0, price: Number(edit.price) || 0, stock: Number(edit.stock) || 0, low: Number(edit.low) || 10, expiry: edit.expiry || "2099-12-31", mrp: Number(edit.mrp) || Number(edit.price) || 0, wholesale: Number(edit.wholesale) || Number(edit.price) || 0 };
+    delete p.newFieldName; delete p.newFieldValue;
     update((d) => {
       if (p.id) { const i = d.products.findIndex((x) => x.id === p.id); d.products[i] = p; }
       else d.products.unshift({ ...p, id: uid("p") });
@@ -711,7 +901,11 @@ function Products({ data, cur, update, toast }) {
         <h3 style={{ margin: 0, flex: "none" }}>📦 পণ্য ও স্টক ({bn(data.products.length)}টি)</h3>
         <input className="grow" value={q} onChange={(e) => setQ(e.target.value)} placeholder="🔍 নাম বা বারকোড খুঁজুন" />
         <select style={{ width: 170, flex: "none" }} value={cat} onChange={(e) => setCat(e.target.value)}>{cats.map((c) => <option key={c}>{c}</option>)}</select>
-        <button className="btn" onClick={() => setEdit(blank)}>➕ নতুন পণ্য</button>
+        <button className="btn" onClick={() => setEdit(blank)}>➕ নিজের মতো আইটেম যোগ</button>
+        <button className={"btn " + (onlyLow ? "gold" : "light")} onClick={() => setOnlyLow(!onlyLow)}>📉 কম স্টক ({bn(data.products.filter((x) => x.stock <= (x.low ?? 10)).length)})</button>
+        <button className="btn light" onClick={exportItems}>⬆️ এক্সপোর্ট</button>
+        <button className="btn light" onClick={() => importRef.current && importRef.current.click()}>⬇️ ইমপোর্ট (CSV)</button>
+        <input ref={importRef} type="file" accept=".csv,text/csv" style={{ display: "none" }} onChange={(e) => { importItems(e.target.files[0]); e.target.value = ""; }} />
       </div>
       <div className="tblwrap"><table>
         <thead><tr><th>পণ্য</th><th>শ্রেণি</th><th>বারকোড</th><th className="num">কেনা দাম</th><th className="num">বিক্রি দাম</th><th className="num">লাভ</th><th className="num">স্টক</th><th>মেয়াদ</th><th></th></tr></thead>
@@ -719,13 +913,14 @@ function Products({ data, cur, update, toast }) {
           const dl = daysTo(p.expiry);
           return (
             <tr key={p.id}>
-              <td><b>{p.name}</b></td><td><span className="badge b-gray">{p.cat}</span></td>
+              <td><b>{p.name}</b>{p.brand ? <div className="muted">{p.brand}</div> : null}{p.online === false ? <div><span className="badge b-gray">অনলাইনে নেই</span></div> : null}</td><td><span className="badge b-gray">{p.cat}</span></td>
               <td><Barcode code={p.barcode} h={26} /></td>
               <td className="num">{money(p.cost, cur)}</td><td className="num"><b>{money(p.price, cur)}</b></td>
               <td className="num">{money(p.price - p.cost, cur)}</td>
               <td className="num">{p.stock <= (p.low ?? 10) ? <span className="badge b-amber">{bn(p.stock)} {p.unit} ⚠️</span> : <span className="badge b-green">{bn(p.stock)} {p.unit}</span>}</td>
               <td>{dl < 0 ? <span className="badge b-red">মেয়াদ শেষ</span> : dl <= 30 ? <span className="badge b-amber">{bn(dl)} দিন</span> : bn(p.expiry)}</td>
               <td style={{ whiteSpace: "nowrap" }}>
+                <button className="icon-btn" title="আইটেমভিত্তিক লাভ-লস" onClick={() => setPnl(p)}>📊</button>
                 <button className="icon-btn" title="স্টক বাড়ান/কমান" onClick={() => setAdjust({ ...p, qty: "", reason: "" })}>⚖️</button>
                 <button className="icon-btn" title="বারকোড লেবেল" onClick={() => setLabels(p)}>🏷️</button>
                 <button className="icon-btn" title="সম্পাদনা" onClick={() => setEdit({ ...p })}>✏️</button>
@@ -747,11 +942,38 @@ function Products({ data, cur, update, toast }) {
             <Field label="একক"><select value={edit.unit} onChange={(e) => setEdit({ ...edit, unit: e.target.value })}>{[...new Set([...settingUnits, edit.unit])].map((u) => <option key={u}>{u}</option>)}</select></Field>
             <Field label="মেয়াদ শেষের তারিখ"><input type="date" value={edit.expiry} onChange={(e) => setEdit({ ...edit, expiry: e.target.value })} /></Field>
             <Field label="কম স্টক সতর্কতা (এর নিচে গেলে)"><input type="number" value={edit.low} onChange={(e) => setEdit({ ...edit, low: e.target.value })} /></Field>
+            <Field label="ব্র্যান্ড"><input value={edit.brand || ""} onChange={(e) => setEdit({ ...edit, brand: e.target.value })} /></Field>
+            <Field label="HSN / SAC কোড"><input value={edit.hsn || ""} onChange={(e) => setEdit({ ...edit, hsn: e.target.value })} /></Field>
+            <Field label={"MRP (" + cur + ")"}><input type="number" value={edit.mrp ?? ""} onChange={(e) => setEdit({ ...edit, mrp: e.target.value })} /></Field>
+            <Field label={"পাইকারি দাম (" + cur + ")"}><input type="number" value={edit.wholesale ?? ""} onChange={(e) => setEdit({ ...edit, wholesale: e.target.value })} /></Field>
+            <Field label="ভ্যাট / ট্যাক্স % (এই আইটেমে)"><input type="number" value={edit.taxRate ?? ""} onChange={(e) => setEdit({ ...edit, taxRate: e.target.value })} placeholder="ফাঁকা = সাধারণ ভ্যাট" /></Field>
+            <Field label="অনলাইন স্টোরে দেখাবে?">
+              <select value={edit.online === false ? "না" : "হ্যাঁ"} onChange={(e) => setEdit({ ...edit, online: e.target.value === "হ্যাঁ" })}><option>হ্যাঁ</option><option>না</option></select></Field>
+            {extraFields(data.settings, "item").map((f) => (
+              <Field key={f} label={f}><input value={(edit.extra || {})[f] || ""} onChange={(e) => setEdit({ ...edit, extra: { ...(edit.extra || {}), [f]: e.target.value } })} /></Field>
+            ))}
+            <Field label="✏️ নিজের নতুন ফিল্ডের নাম"><input value={edit.newFieldName || ""} onChange={(e) => setEdit({ ...edit, newFieldName: e.target.value })} placeholder="যেমন: রং / সাইজ / ওয়ারেন্টি" /></Field>
+            <Field label="সেই ফিল্ডের মান"><input value={edit.newFieldValue || ""} onChange={(e) => setEdit({ ...edit, newFieldValue: e.target.value })} /></Field>
           </div>
+          {Object.entries(edit.extra || {}).filter(([k]) => !extraFields(data.settings, "item").includes(k)).length > 0 && (
+            <div className="prev-due">{Object.entries(edit.extra || {}).filter(([k]) => !extraFields(data.settings, "item").includes(k)).map(([k, v]) => <span key={k}>{k}: <b>{v}</b></span>)}</div>
+          )}
           <div style={{ textAlign: "center", margin: "14px 0" }}><Barcode code={edit.barcode} /></div>
           <div className="row"><button className="btn" onClick={save}>💾 সেভ করুন</button><button className="btn light" onClick={() => setEdit(null)}>বাতিল</button></div>
         </Modal>
       )}
+      {pnl && (() => { const v = itemPnl(pnl); return (
+        <Modal title={"📊 আইটেমভিত্তিক লাভ-লস — " + pnl.name} onClose={() => setPnl(null)}>
+          <div className="grid g2">
+            <div className="card kpi blue"><div className="t">মোট বিক্রি</div><div className="n">{bn(v.qty)} {pnl.unit}</div><div className="muted">{money(v.rev, cur)}</div></div>
+            <div className="card kpi"><div className="t">মোট লাভ</div><div className="n" style={{ color: v.profit >= 0 ? "#0b6e3f" : "#dc2626" }}>{money(v.profit, cur)}</div></div>
+            <div className="card kpi warn"><div className="t">মোট কেনা</div><div className="n">{bn(v.buyQty)} {pnl.unit}</div><div className="muted">{money(v.buyAmt, cur)}</div></div>
+            <div className="card kpi"><div className="t">এখন স্টক</div><div className="n">{bn(pnl.stock)} {pnl.unit}</div><div className="muted">মূল্য {money(pnl.stock * pnl.cost, cur)}</div></div>
+          </div>
+          <div className="total-line"><span>কেনা দাম / বিক্রি দাম</span><b>{money(pnl.cost, cur)} / {money(pnl.price, cur)}</b></div>
+          <div className="total-line"><span>প্রতি {pnl.unit}-এ লাভ</span><b>{money(pnl.price - pnl.cost, cur)}</b></div>
+          <button className="btn light" style={{ marginTop: 12 }} onClick={() => setPnl(null)}>বন্ধ করুন</button>
+        </Modal>); })()}
       {labels && (
         <Modal title="🏷️ বারকোড লেবেল" onClose={() => setLabels(null)} wide>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(170px,1fr))", gap: 12 }}>
@@ -795,6 +1017,20 @@ function Products({ data, cur, update, toast }) {
   );
 }
 
+function PartyFields({ data, value, setValue }) {
+  const st = data.settings;
+  return (<>
+    {st.partyTrn && <Field label="TRN নম্বর"><input value={value.trn || ""} onChange={(e) => setValue({ ...value, trn: e.target.value })} placeholder="Tax Registration Number" /></Field>}
+    {st.partyGrouping && <Field label="পার্টি গ্রুপ"><select value={value.group || ""} onChange={(e) => setValue({ ...value, group: e.target.value })}>
+      <option value="">গ্রুপ নেই</option>{splitList(st.partyGroups, []).map((g) => <option key={g}>{g}</option>)}</select></Field>}
+    <Field label="ইমেইল"><input value={value.email || ""} onChange={(e) => setValue({ ...value, email: e.target.value })} /></Field>
+    {st.partyShipping && <Field label="শিপিং / ডেলিভারির ঠিকানা" full><input value={value.shippingAddress || ""} onChange={(e) => setValue({ ...value, shippingAddress: e.target.value })} placeholder="বিলের ঠিকানা থেকে আলাদা হলে" /></Field>}
+    {extraFields(st, "party").map((f) => (
+      <Field key={f} label={f}><input value={(value.extra || {})[f] || ""} onChange={(e) => setValue({ ...value, extra: { ...(value.extra || {}), [f]: e.target.value } })} /></Field>
+    ))}
+  </>);
+}
+
 function Purchase({ data, cur, update, toast }) {
   const [supEdit, setSupEdit] = useState(null);
   const [buy, setBuy] = useState(null); // {supplierId, date, items:[{pid,qty,cost}], paid, note}
@@ -803,7 +1039,7 @@ function Purchase({ data, cur, update, toast }) {
   const [query, setQuery] = useState("");
   const [detailSup, setDetailSup] = useState(null);
   const [viewPur, setViewPur] = useState(null);
-  const blankSup = { id: "", name: "", phone: "", address: "", due: 0 };
+  const blankSup = { id: "", name: "", phone: "", address: "", due: 0, trn: "", group: "", shippingAddress: "", email: "", extra: {} };
   const purchases = data.purchases || [];
   const payments = data.payments || [];
   const unitOf = (i) => i.unit || data.products.find((p) => p.id === i.pid)?.unit || "";
@@ -953,7 +1189,7 @@ function Purchase({ data, cur, update, toast }) {
               const st = supStats(s);
               return (
                 <tr key={s.id}>
-                  <td><b>{s.name}</b><div className="muted">{bn(s.phone)}{s.address ? " · " + s.address : ""}</div></td>
+                  <td><b>{s.name}</b>{s.group && data.settings.partyGrouping ? <span className="badge b-blue" style={{ marginLeft: 6 }}>{s.group}</span> : null}<div className="muted">{bn(s.phone)}{s.address ? " · " + s.address : ""}{s.trn && data.settings.partyTrn ? " · TRN " + bn(s.trn) : ""}</div></td>
                   <td className="num">{bn(st.count)} বার<div className="muted">{bn(st.qty)}টি আইটেম</div></td>
                   <td className="num"><b>{money(st.total, cur)}</b></td>
                   <td className="num">{money(st.paid, cur)}</td>
@@ -1033,6 +1269,7 @@ function Purchase({ data, cur, update, toast }) {
             <Field label="মোবাইল"><input value={supEdit.phone} onChange={(e) => setSupEdit({ ...supEdit, phone: e.target.value })} /></Field>
             <Field label="ঠিকানা"><input value={supEdit.address} onChange={(e) => setSupEdit({ ...supEdit, address: e.target.value })} /></Field>
             <Field label={"আগের বাকি / দেনা (" + cur + ")"}><input type="number" value={supEdit.due} onChange={(e) => setSupEdit({ ...supEdit, due: e.target.value })} /></Field>
+            <PartyFields data={data} value={supEdit} setValue={setSupEdit} />
           </div>
           <div className="row" style={{ marginTop: 14 }}><button className="btn" onClick={saveSup}>💾 সেভ</button><button className="btn light" onClick={() => setSupEdit(null)}>বাতিল</button></div>
         </Modal>
@@ -1258,7 +1495,7 @@ function Customers({ data, cur, update, toast }) {
   const [edit, setEdit] = useState(null);
   const [collect, setCollect] = useState(null);
   const [ledger, setLedger] = useState(null);
-  const blank = { id: "", name: "", phone: "", address: "", due: 0, points: 0 };
+  const blank = { id: "", name: "", phone: "", address: "", due: 0, points: 0, trn: "", group: "", shippingAddress: "", email: "", extra: {} };
   const save = () => {
     if (!edit.name.trim()) { toast("নাম দিন"); return; }
     update((d) => {
@@ -1290,8 +1527,9 @@ function Customers({ data, cur, update, toast }) {
           <button className="btn" onClick={() => setEdit(blank)}>➕ নতুন কাস্টমার</button></div>
         <div className="tblwrap"><table><thead><tr><th>নাম</th><th>মোবাইল</th><th>ঠিকানা</th><th className="num">পয়েন্ট</th><th className="num">বাকি</th><th></th></tr></thead>
           <tbody>{data.customers.map((c) => (
-            <tr key={c.id}><td><b>{c.name}</b></td><td>{bn(c.phone)}</td><td>{c.address}</td>
-              <td className="num"><span className="badge b-blue">⭐ {bn(c.points || 0)}</span></td>
+            <tr key={c.id}><td><b>{c.name}</b>{c.group && data.settings.partyGrouping ? <span className="badge b-blue" style={{ marginLeft: 6 }}>{c.group}</span> : null}
+                {c.trn && data.settings.partyTrn ? <div className="muted">TRN {bn(c.trn)}</div> : null}</td><td>{bn(c.phone)}</td><td>{c.address}{c.shippingAddress && data.settings.partyShipping ? <div className="muted">শিপিং: {c.shippingAddress}</div> : null}</td>
+              <td className="num">{data.settings.loyaltyPoints ? <span className="badge b-blue">⭐ {bn(c.points || 0)}</span> : "—"}</td>
               <td className="num">{c.due > 0 ? <span className="badge b-amber">{money(c.due, cur)}</span> : <span className="badge b-green">বাকি নেই</span>}</td>
               <td style={{ whiteSpace: "nowrap" }}>
                 <button className="btn sm light" onClick={() => setLedger(c)}>📋 হিসাব</button>{" "}
@@ -1319,6 +1557,7 @@ function Customers({ data, cur, update, toast }) {
             <Field label="মোবাইল"><input value={edit.phone} onChange={(e) => setEdit({ ...edit, phone: e.target.value })} /></Field>
             <Field label="ঠিকানা"><input value={edit.address} onChange={(e) => setEdit({ ...edit, address: e.target.value })} /></Field>
             <Field label={"আগের বাকি (" + cur + ")"}><input type="number" value={edit.due} onChange={(e) => setEdit({ ...edit, due: e.target.value })} /></Field>
+            <PartyFields data={data} value={edit} setValue={setEdit} />
           </div>
           <div className="row" style={{ marginTop: 14 }}><button className="btn" onClick={save}>💾 সেভ</button><button className="btn light" onClick={() => setEdit(null)}>বাতিল</button></div>
         </Modal>
@@ -1496,84 +1735,234 @@ function Expenses({ data, cur, update, toast }) {
 
 function Reports({ data, cur }) {
   const [range, setRange] = useState("month");
+  const [report, setReport] = useState("profit");
   const inRange = (date) => {
+    if (!date) return range === "all";
     if (range === "today") return date === today();
-    if (range === "month") return date.startsWith(today().slice(0, 7));
+    if (range === "month") return String(date).startsWith(today().slice(0, 7));
     if (range === "week") { const d = new Date(); d.setDate(d.getDate() - 6); return date >= d.toISOString().slice(0, 10); }
     return true;
   };
+  const sum = (arr, f) => arr.reduce((a, x) => a + (Number(f(x)) || 0), 0);
   const sales = data.sales.filter((s) => inRange(s.date));
-  const revenue = sales.reduce((a, s) => a + s.total, 0);
+  const purchases = (data.purchases || []).filter((s) => inRange(s.date));
+  const expenses = data.expenses.filter((s) => inRange(s.date));
+  const salaries = data.salaryPayments.filter((s) => inRange(s.date));
+  const returns = (data.returns || []).filter((s) => inRange(s.date));
+  const payments = (data.payments || []).filter((s) => inRange(s.date));
+  const cash = (data.cashEntries || []).filter((s) => inRange(s.date));
+  const orders = (data.orders || []).filter((s) => inRange(s.date));
+  const revenue = sum(sales, (s) => s.total);
   const cogs = sales.reduce((a, s) => a + s.items.reduce((x, i) => x + i.cost * i.qty, 0), 0);
-  const discount = sales.reduce((a, s) => a + (s.discount || 0), 0);
   const gross = revenue - cogs;
-  const exp = data.expenses.filter((x) => inRange(x.date)).reduce((a, x) => a + x.amount, 0);
-  const sal = data.salaryPayments.filter((x) => inRange(x.date)).reduce((a, x) => a + x.amount, 0);
+  const exp = sum(expenses, (x) => x.amount), sal = sum(salaries, (x) => x.amount);
   const net = gross - exp - sal;
-  const collected = sales.reduce((a, s) => a + s.paid, 0);
-  const byPay = {}; sales.forEach((s) => { byPay[s.pay] = (byPay[s.pay] || 0) + s.total; });
-  const byCat = {};
+  const stockValue = sum(data.products, (p) => p.stock * p.cost);
+  const custDue = sum(data.customers, (c) => c.due), supDue = sum(data.suppliers, (c) => c.due);
+  const accBalance = (acc) => (Number(acc.opening) || 0) + (data.cashEntries || []).filter((e) => e.accountId === acc.id)
+    .reduce((a, e) => a + (e.kind === "জমা" ? Number(e.amount) || 0 : -(Number(e.amount) || 0)), 0);
+  const cashTotal = sum(data.accounts || [], accBalance);
+  const chequeIn = sum((data.cheques || []).filter((c) => c.kind === "পাওয়া চেক" && c.status === "অপেক্ষমাণ"), (c) => c.amount);
+  const chequeOut = sum((data.cheques || []).filter((c) => c.kind === "দেওয়া চেক" && c.status === "অপেক্ষমাণ"), (c) => c.amount);
+
+  const groups = [
+    ["লেনদেন (Transaction)", [["sale", "বিক্রি রিপোর্ট"], ["purchase", "পারচেস রিপোর্ট"], ["daybook", "ডে বুক"], ["alltrans", "সব লেনদেন"], ["billprofit", "বিলভিত্তিক লাভ"], ["profit", "লাভ-ক্ষতি (Profit & Loss)"], ["cashflow", "ক্যাশফ্লো"], ["balancesheet", "ব্যালান্স শিট"], ["trial", "ট্রায়াল ব্যালান্স"]]],
+    ["পার্টি রিপোর্ট", [["partystatement", "পার্টি স্টেটমেন্ট"], ["partyprofit", "পার্টিভিত্তিক লাভ-ক্ষতি"], ["allparties", "সব পার্টি রিপোর্ট"], ["partyitems", "পার্টি অনুযায়ী আইটেম"], ["salepurchaseparty", "পার্টি অনুযায়ী বিক্রি/কেনা"]]],
+    ["আইটেম / স্টক রিপোর্ট", [["stocksummary", "স্টক সারসংক্ষেপ"], ["itemparty", "আইটেম অনুযায়ী পার্টি"], ["itemprofit", "আইটেমভিত্তিক লাভ-ক্ষতি"], ["lowstock", "কম স্টক সারসংক্ষেপ"], ["itemdetail", "আইটেম বিস্তারিত"], ["stockdetail", "স্টক বিস্তারিত"], ["catstock", "শ্রেণি অনুযায়ী স্টক ও বিক্রি/কেনা"], ["itemdiscount", "আইটেমভিত্তিক ছাড়"]]],
+    ["ট্যাক্স রিপোর্ট", [["tax", "ট্যাক্স রিপোর্ট"], ["taxrate", "ট্যাক্স হার অনুযায়ী"], ["vat201", "VAT 201 রিটার্ন রিপোর্ট"]]],
+    ["খরচ রিপোর্ট", [["exptrans", "খরচের লেনদেন"], ["expcat", "খরচ শ্রেণি অনুযায়ী"], ["expitem", "খরচের আইটেম অনুযায়ী"]]],
+    ["অর্ডার ও ঋণ", [["ordertrans", "বিক্রি/পারচেস অর্ডার লেনদেন"], ["orderitem", "অর্ডারের আইটেম রিপোর্ট"], ["loan", "ঋণ / বাকি স্টেটমেন্ট"]]],
+  ];
+  const reportLabel = Object.fromEntries(groups.flatMap(([, items]) => items));
+
+  const itemAgg = {};
   sales.forEach((s) => s.items.forEach((i) => {
     const p = data.products.find((x) => x.id === i.pid);
-    const c = p ? p.cat : "অন্যান্য";
-    byCat[c] = (byCat[c] || 0) + i.price * i.qty;
+    const k = i.pid || i.name;
+    itemAgg[k] = itemAgg[k] || { name: i.name, cat: p?.cat || "অন্যান্য", unit: i.unit || p?.unit || "", qty: 0, rev: 0, profit: 0, buyQty: 0, buyAmt: 0, discount: 0, stock: p?.stock ?? 0, cost: p?.cost ?? i.cost, price: p?.price ?? i.price };
+    itemAgg[k].qty += i.qty; itemAgg[k].rev += i.qty * i.price; itemAgg[k].profit += i.qty * (i.price - i.cost);
   }));
-  const top = {};
-  sales.forEach((s) => s.items.forEach((i) => { top[i.name] = top[i.name] || { qty: 0, rev: 0, profit: 0 }; top[i.name].qty += i.qty; top[i.name].rev += i.price * i.qty; top[i.name].profit += (i.price - i.cost) * i.qty; }));
-  const topList = Object.entries(top).sort((a, b) => b[1].rev - a[1].rev).slice(0, 10);
-  const csv = () => {
-    const rows = [["বিল নং", "তারিখ", "ক্রেতা", "পেমেন্ট", "মোট", "জমা", "বাকি"],
-      ...sales.map((s) => [s.no, s.date, s.customer, s.pay, s.total, s.paid, s.due])];
-    const blob = new Blob(["\ufeff" + rows.map((r) => r.join(",")).join("\n")], { type: "text/csv;charset=utf-8" });
-    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "smart-bazar-sales.csv"; a.click();
+  purchases.forEach((s) => s.items.forEach((i) => {
+    const p = data.products.find((x) => x.id === i.pid);
+    const k = i.pid || i.name;
+    itemAgg[k] = itemAgg[k] || { name: i.name, cat: p?.cat || "অন্যান্য", unit: i.unit || p?.unit || "", qty: 0, rev: 0, profit: 0, buyQty: 0, buyAmt: 0, discount: 0, stock: p?.stock ?? 0, cost: p?.cost ?? i.cost, price: p?.price ?? 0 };
+    itemAgg[k].buyQty += i.qty; itemAgg[k].buyAmt += i.qty * i.cost;
+  }));
+  const itemRows = Object.values(itemAgg).sort((a, b) => b.rev - a.rev);
+  const partyAgg = {};
+  const addParty = (name, kind, amt, profit) => {
+    partyAgg[name] = partyAgg[name] || { name, sale: 0, purchase: 0, profit: 0, bills: 0 };
+    partyAgg[name][kind] += amt; partyAgg[name].profit += profit || 0; partyAgg[name].bills++;
+  };
+  sales.forEach((s) => addParty(s.customer, "sale", s.total, s.items.reduce((a, i) => a + (i.price - i.cost) * i.qty, 0) - (s.discount || 0)));
+  purchases.forEach((s) => addParty(s.supplier, "purchase", s.total, 0));
+  const partyRows = Object.values(partyAgg).sort((a, b) => (b.sale + b.purchase) - (a.sale + a.purchase));
+  const dayBook = [
+    ...sales.map((s) => ({ date: s.date, kind: "বিক্রি", party: s.customer, no: s.no, inAmt: s.paid, outAmt: 0, total: s.total })),
+    ...purchases.map((s) => ({ date: s.date, kind: "পারচেস", party: s.supplier, no: s.no, inAmt: 0, outAmt: s.paid, total: s.total })),
+    ...expenses.map((s) => ({ date: s.date, kind: "খরচ", party: s.cat, no: s.note, inAmt: 0, outAmt: s.amount, total: s.amount })),
+    ...salaries.map((s) => ({ date: s.date, kind: "বেতন", party: s.name, no: s.month, inAmt: 0, outAmt: s.amount, total: s.amount })),
+    ...payments.map((s) => ({ date: s.date, kind: s.type, party: s.party, no: s.method || "", inAmt: s.type.includes("আদায়") ? s.amount : 0, outAmt: s.type.includes("পরিশোধ") ? s.amount : 0, total: s.amount })),
+    ...returns.map((s) => ({ date: s.date, kind: s.type, party: s.party, no: s.no, inAmt: s.type === "কেনা ফেরত" ? s.refund : 0, outAmt: s.type === "বিক্রি ফেরত" ? s.refund : 0, total: s.total })),
+  ].sort((a, b) => String(b.date).localeCompare(String(a.date)));
+
+  const Table = ({ head, rows }) => (
+    <div className="tblwrap"><table><thead><tr>{head.map((h, i) => <th key={i} className={i > 0 && typeof h === "object" ? "num" : ""}>{typeof h === "object" ? h.t : h}</th>)}</tr></thead>
+      <tbody>{rows.map((r, i) => <tr key={i}>{r.map((c, j) => <td key={j} className={j > 0 && typeof head[j] === "object" ? "num" : ""}>{c}</td>)}</tr>)}</tbody></table>
+      {!rows.length && <div className="empty">এই সময়ে তথ্য নেই</div>}</div>
+  );
+  const N = (t) => ({ t });
+  const Lines = ({ rows }) => <div>{rows.map(([k, v, bold, color], i) => (
+    <div className={"total-line" + (bold ? " grand" : "")} key={i}><span>{k}</span><b style={color ? { color } : {}}>{v}</b></div>))}</div>;
+  const vatCollected = sum(sales, (s) => s.vat || 0);
+  const vatPaid = Math.round(sum(purchases, (s) => s.total) * (Number(data.settings.vat) || 0) / (100 + (Number(data.settings.vat) || 0)));
+
+  let body = null;
+  if (report === "profit") body = <Lines rows={[
+    ["মোট বিক্রি (" + bn(sales.length) + "টি বিল)", money(revenue, cur)],
+    ["পণ্যের কেনা খরচ", "−" + money(cogs, cur)],
+    ["মোট লাভ (গ্রস)", money(gross, cur), false, "#0b6e3f"],
+    ["দোকানের খরচ", "−" + money(exp, cur)],
+    ["কর্মচারী বেতন", "−" + money(sal, cur)],
+    ["নিট লাভ", money(net, cur), true, net >= 0 ? "#0b6e3f" : "#dc2626"],
+    ["নগদ আদায়", money(sum(sales, (s) => s.paid), cur)],
+    ["বাকি রয়ে গেছে", money(revenue - sum(sales, (s) => s.paid), cur)],
+    ["মোট পারচেস", money(sum(purchases, (s) => s.total), cur)],
+    ["ফেরত", money(sum(returns, (s) => s.total), cur)],
+  ]} />;
+  else if (report === "sale") body = <Table head={["বিল নং", "তারিখ", "ক্রেতা", "পেমেন্ট", N("মোট"), N("জমা"), N("বাকি")]}
+    rows={sales.map((s) => [bn(s.no), bn(s.date), s.customer, s.pay, money(s.total, cur), money(s.paid, cur), money(s.due, cur)])} />;
+  else if (report === "purchase") body = <Table head={["পারচেস নং", "তারিখ", "সাপ্লায়ার", N("মোট"), N("জমা"), N("বাকি")]}
+    rows={purchases.map((s) => [bn(s.no || ""), bn(s.date), s.supplier, money(s.total, cur), money(s.paid, cur), money(s.due, cur)])} />;
+  else if (report === "daybook" || report === "alltrans") body = <>
+    <Lines rows={[["মোট ঢুকেছে", money(sum(dayBook, (x) => x.inAmt), cur), false, "#0b6e3f"], ["মোট বেরিয়েছে", money(sum(dayBook, (x) => x.outAmt), cur), false, "#dc2626"], ["নিট", money(sum(dayBook, (x) => x.inAmt) - sum(dayBook, (x) => x.outAmt), cur), true]]} />
+    <Table head={["তারিখ", "ধরন", "নাম", "নং/নোট", N("ঢুকেছে"), N("বেরিয়েছে")]}
+      rows={dayBook.map((x) => [bn(x.date), x.kind, x.party, bn(x.no || ""), x.inAmt ? money(x.inAmt, cur) : "—", x.outAmt ? money(x.outAmt, cur) : "—"])} /></>;
+  else if (report === "billprofit") body = <Table head={["বিল নং", "তারিখ", "ক্রেতা", N("বিক্রি"), N("কেনা খরচ"), N("লাভ")]}
+    rows={sales.map((s) => { const c = s.items.reduce((a, i) => a + i.cost * i.qty, 0); return [bn(s.no), bn(s.date), s.customer, money(s.total, cur), money(c, cur), money(s.total - c - (s.discount || 0), cur)]; })} />;
+  else if (report === "cashflow") body = <Lines rows={[
+    ["বিক্রি থেকে আদায়", money(sum(sales, (s) => s.paid), cur)],
+    ["বাকি আদায়", money(sum(payments.filter((p) => p.type.includes("আদায়")), (p) => p.amount), cur)],
+    ["ক্যাশ খাতায় জমা", money(sum(cash.filter((e) => e.kind === "জমা"), (e) => e.amount), cur)],
+    ["পারচেসে জমা", "−" + money(sum(purchases, (s) => s.paid), cur)],
+    ["সাপ্লায়ার পরিশোধ", "−" + money(sum(payments.filter((p) => p.type.includes("পরিশোধ")), (p) => p.amount), cur)],
+    ["খরচ + বেতন", "−" + money(exp + sal, cur)],
+    ["ক্যাশ খাতায় খরচ", "−" + money(sum(cash.filter((e) => e.kind === "খরচ"), (e) => e.amount), cur)],
+    ["এখন ক্যাশ ও ব্যাংক ব্যালেন্স", money(cashTotal, cur), true, "#1d4ed8"],
+    ...(data.accounts || []).map((a) => ["— " + a.name, money(accBalance(a), cur)]),
+  ]} />;
+  else if (report === "balancesheet") body = <div className="grid g2">
+    <div><h4>সম্পদ (Assets)</h4><Lines rows={[
+      ["ক্যাশ ও ব্যাংক", money(cashTotal, cur)], ["স্টকের মূল্য", money(stockValue, cur)],
+      ["কাস্টমারের কাছে পাওনা", money(custDue, cur)], ["পাওয়া চেক (অপেক্ষমাণ)", money(chequeIn, cur)],
+      ["মোট সম্পদ", money(cashTotal + stockValue + custDue + chequeIn, cur), true]]} /></div>
+    <div><h4>দেনা ও মূলধন (Liabilities)</h4><Lines rows={[
+      ["সাপ্লায়ারকে দেনা", money(supDue, cur)], ["দেওয়া চেক (অপেক্ষমাণ)", money(chequeOut, cur)],
+      ["মোট দেনা", money(supDue + chequeOut, cur)],
+      ["মালিকের মূলধন (সম্পদ − দেনা)", money(cashTotal + stockValue + custDue + chequeIn - supDue - chequeOut, cur), true, "#0b6e3f"]]} /></div>
+  </div>;
+  else if (report === "trial") body = <Table head={["হিসাবের খাত", N("ডেবিট"), N("ক্রেডিট")]} rows={[
+    ["বিক্রি", "—", money(revenue, cur)], ["কেনা খরচ (COGS)", money(cogs, cur), "—"],
+    ["পারচেস", money(sum(purchases, (s) => s.total), cur), "—"], ["খরচ", money(exp, cur), "—"],
+    ["বেতন", money(sal, cur), "—"], ["স্টক", money(stockValue, cur), "—"],
+    ["কাস্টমার বাকি", money(custDue, cur), "—"], ["সাপ্লায়ার দেনা", "—", money(supDue, cur)],
+    ["ক্যাশ ও ব্যাংক", money(cashTotal, cur), "—"], ["ভ্যাট আদায়", "—", money(vatCollected, cur)],
+  ]} />;
+  else if (report === "partystatement" || report === "allparties") body = <Table
+    head={["পার্টি", "ধরন", ...(data.settings.partyGrouping ? ["গ্রুপ"] : []), N("বাকি/দেনা"), ...(data.settings.loyaltyPoints ? [N("পয়েন্ট")] : [])]}
+    rows={[...data.customers.map((c) => [c.name, "কাস্টমার", ...(data.settings.partyGrouping ? [c.group || "—"] : []), money(c.due, cur), ...(data.settings.loyaltyPoints ? [bn(c.points || 0)] : [])]),
+           ...data.suppliers.map((c) => [c.name, "সাপ্লায়ার", ...(data.settings.partyGrouping ? [c.group || "—"] : []), money(c.due, cur), ...(data.settings.loyaltyPoints ? ["—"] : [])])]} />;
+  else if (report === "partyprofit" || report === "salepurchaseparty") body = <Table head={["পার্টি", N("বিল"), N("বিক্রি"), N("কেনা"), N("লাভ")]}
+    rows={partyRows.map((x) => [x.name, bn(x.bills), money(x.sale, cur), money(x.purchase, cur), money(x.profit, cur)])} />;
+  else if (report === "partyitems" || report === "itemparty") body = <Table head={["পার্টি", "আইটেম", "ধরন", N("পরিমাণ"), N("টাকা")]} rows={[
+    ...sales.flatMap((s) => s.items.map((i) => [s.customer, i.name, "বিক্রি", bn(i.qty), money(i.qty * i.price, cur)])),
+    ...purchases.flatMap((s) => s.items.map((i) => [s.supplier, i.name, "কেনা", bn(i.qty), money(i.qty * i.cost, cur)])),
+  ]} />;
+  else if (report === "stocksummary" || report === "itemdetail" || report === "stockdetail") body = <Table
+    head={["আইটেম", "শ্রেণি", N("স্টক"), N("কেনা দাম"), N("স্টকের মূল্য"), N("বিক্রি দাম")]}
+    rows={data.products.map((p) => [p.name, p.cat, bn(p.stock) + " " + p.unit, money(p.cost, cur), money(p.stock * p.cost, cur), money(p.price, cur)])} />;
+  else if (report === "itemprofit") body = <Table head={["আইটেম", N("বিক্রি পরিমাণ"), N("বিক্রির টাকা"), N("কেনা পরিমাণ"), N("লাভ")]}
+    rows={itemRows.map((x) => [x.name, bn(x.qty) + " " + x.unit, money(x.rev, cur), bn(x.buyQty), money(x.profit, cur)])} />;
+  else if (report === "lowstock") body = <Table head={["আইটেম", "শ্রেণি", N("স্টক"), N("সতর্কতা সীমা"), N("আটকে থাকা টাকা")]}
+    rows={data.products.filter((p) => p.stock <= (p.low ?? 10)).sort((a, b) => a.stock - b.stock)
+      .map((p) => [p.name, p.cat, bn(p.stock) + " " + p.unit, bn(p.low ?? 10), money(p.stock * p.cost, cur)])} />;
+  else if (report === "catstock") {
+    const cats = {};
+    data.products.forEach((p) => { cats[p.cat] = cats[p.cat] || { stock: 0, value: 0, sale: 0, buy: 0 }; cats[p.cat].stock += p.stock; cats[p.cat].value += p.stock * p.cost; });
+    itemRows.forEach((x) => { if (cats[x.cat]) { cats[x.cat].sale += x.rev; cats[x.cat].buy += x.buyAmt; } });
+    body = <Table head={["শ্রেণি", N("স্টক"), N("স্টকের মূল্য"), N("বিক্রি"), N("কেনা")]}
+      rows={Object.entries(cats).map(([k, v]) => [k, bn(v.stock), money(v.value, cur), money(v.sale, cur), money(v.buy, cur)])} />;
+  }
+  else if (report === "itemdiscount") body = <Table head={["বিল নং", "তারিখ", "ক্রেতা", N("সাবটোটাল"), N("ছাড়"), N("মোট")]}
+    rows={sales.filter((s) => (s.discount || 0) > 0).map((s) => [bn(s.no), bn(s.date), s.customer, money(s.subtotal ?? s.total, cur), money(s.discount, cur), money(s.total, cur)])} />;
+  else if (report === "tax" || report === "vat201") body = <Lines rows={[
+    ["ভ্যাটের হার", bn(data.settings.vat || 0) + "%"],
+    ["বিক্রির উপর আদায় করা ভ্যাট (Output VAT)", money(vatCollected, cur)],
+    ["কেনার উপর দেওয়া ভ্যাট (Input VAT, আনুমানিক)", money(vatPaid, cur)],
+    ["সরকারকে দিতে হবে (Output − Input)", money(vatCollected - vatPaid, cur), true, "#b91c1c"],
+    ["TRN নম্বর", bn(data.settings.trn || data.settings.license || "সেটিংসে বসান")],
+    ["মোট বিক্রি (ভ্যাটসহ)", money(revenue, cur)],
+    ["মোট পারচেস", money(sum(purchases, (s) => s.total), cur)],
+  ]} />;
+  else if (report === "taxrate") {
+    const byRate = {};
+    sales.forEach((s) => s.items.forEach((i) => { const r = i.taxRate !== "" && i.taxRate != null ? i.taxRate : (data.settings.vat || 0); byRate[r] = (byRate[r] || 0) + i.qty * i.price; }));
+    body = <Table head={["ভ্যাটের হার", N("বিক্রির টাকা"), N("ভ্যাটের টাকা")]}
+      rows={Object.entries(byRate).map(([r, v]) => [bn(r) + "%", money(v, cur), money(Math.round(v * Number(r) / (100 + Number(r))), cur)])} />;
+  }
+  else if (report === "exptrans" || report === "expitem") body = <Table head={["তারিখ", "শ্রেণি", "বিবরণ", N("টাকা")]}
+    rows={expenses.map((x) => [bn(x.date), x.cat, x.note, money(x.amount, cur)])} />;
+  else if (report === "expcat") {
+    const byCat = {}; expenses.forEach((x) => { byCat[x.cat] = (byCat[x.cat] || 0) + x.amount; });
+    body = <Table head={["খরচের শ্রেণি", N("টাকা")]} rows={Object.entries(byCat).sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, money(v, cur)])} />;
+  }
+  else if (report === "ordertrans") body = <Table head={["অর্ডার নং", "ধরন", "পার্টি", "তারিখ", "ডেলিভারি", "অবস্থা", N("মোট"), N("অগ্রিম")]}
+    rows={orders.map((o) => [bn(o.no), o.type, o.party, bn(o.date), bn(o.deliveryDate), o.status, money(o.total, cur), money(o.advance || 0, cur)])} />;
+  else if (report === "orderitem") body = <Table head={["অর্ডার নং", "ধরন", "আইটেম", N("পরিমাণ"), N("টাকা")]}
+    rows={orders.flatMap((o) => o.items.map((i) => [bn(o.no), o.type, i.name, bn(i.qty) + " " + (i.unit || ""), money(i.qty * i.price, cur)]))} />;
+  else if (report === "loan") body = <div className="grid g2">
+    <div><h4>পাবো — কাস্টমারের বাকি</h4><Table head={["নাম", N("বাকি")]} rows={data.customers.filter((c) => c.due > 0).map((c) => [c.name, money(c.due, cur)])} /></div>
+    <div><h4>দেবো — সাপ্লায়ারের দেনা</h4><Table head={["নাম", N("দেনা")]} rows={data.suppliers.filter((c) => c.due > 0).map((c) => [c.name, money(c.due, cur)])} /></div>
+  </div>;
+
+  const exportCsv = () => {
+    const rows = [["বিল নং", "তারিখ", "ক্রেতা", "পেমেন্ট", "মোট", "জমা", "বাকি"], ...sales.map((s) => [s.no, s.date, s.customer, s.pay, s.total, s.paid, s.due])];
+    downloadFile("smart-bazar-sales.csv", rows.map((r) => r.map(csvCell).join(",")).join("\n"));
   };
   return (
     <div>
       <div className="toolbar">
-        <h3 style={{ margin: 0, flex: "none" }}>📈 লাভ-ক্ষতি রিপোর্ট</h3>
+        <h3 style={{ margin: 0, flex: "none" }}>📊 রিপোর্ট</h3>
         {[["today", "আজ"], ["week", "৭ দিন"], ["month", "এই মাস"], ["all", "সব সময়"]].map(([k, l]) => (
           <button key={k} className={"tab" + (range === k ? " on" : "")} onClick={() => setRange(k)}>{l}</button>
         ))}
         <div className="grow" />
-        <button className="btn light" onClick={csv}>⬇️ বিক্রি CSV ডাউনলোড</button>
+        <button className="btn light" onClick={exportCsv}>⬇️ বিক্রি CSV</button>
+        <button className="btn light" onClick={() => window.print()}>🖨️ প্রিন্ট</button>
       </div>
-      <div className="grid g2">
-        <div className="card"><h3>🧮 হিসাবের সারসংক্ষেপ</h3>
-          <div className="total-line"><span>মোট বিক্রি ({bn(sales.length)}টি বিল)</span><b>{money(revenue, cur)}</b></div>
-          <div className="total-line"><span>পণ্যের কেনা খরচ</span><span>−{money(cogs, cur)}</span></div>
-          <div className="total-line"><span>মোট লাভ (গ্রস)</span><b style={{ color: "#0b6e3f" }}>{money(gross, cur)}</b></div>
-          <div className="total-line"><span>দোকানের খরচ</span><span>−{money(exp, cur)}</span></div>
-          <div className="total-line"><span>কর্মচারী বেতন</span><span>−{money(sal, cur)}</span></div>
-          <div className="total-line grand"><span>নিট লাভ</span><span style={{ color: net >= 0 ? "#0b6e3f" : "#dc2626" }}>{money(net, cur)}</span></div>
-          <div className="total-line"><span>নগদ আদায় হয়েছে</span><span>{money(collected, cur)}</span></div>
-          <div className="total-line"><span>বাকি রয়ে গেছে</span><span>{money(revenue - collected, cur)}</span></div>
-          <div className="total-line"><span>এই সময়ে মোট পারচেস</span><span>{money((data.purchases || []).filter((p) => inRange(p.date)).reduce((a, p) => a + (Number(p.total) || 0), 0), cur)}</span></div>
-          <div className="total-line"><span>এই সময়ে ফেরত</span><span>{money((data.returns || []).filter((r) => inRange(r.date)).reduce((a, r) => a + (Number(r.total) || 0), 0), cur)}</span></div>
-          <div className="total-line"><span>ক্যাশে জমা / খরচ</span><span>{money((data.cashEntries || []).filter((e) => inRange(e.date) && e.kind === "জমা").reduce((a, e) => a + (Number(e.amount) || 0), 0), cur)} / {money((data.cashEntries || []).filter((e) => inRange(e.date) && e.kind === "খরচ").reduce((a, e) => a + (Number(e.amount) || 0), 0), cur)}</span></div>
-          {discount > 0 && <div className="total-line"><span>মোট ছাড় দেওয়া</span><span>{money(discount, cur)}</span></div>}
+      <div className="report-layout">
+        <div className="card report-menu">
+          {groups.map(([g, items]) => (
+            <div key={g}><div className="side-group-title">{g}</div>
+              {items.map(([k, label]) => (
+                <button key={k} className={"report-item" + (report === k ? " on" : "")} onClick={() => setReport(k)}>{label}</button>
+              ))}</div>
+          ))}
         </div>
-        <div className="card"><h3>💳 পেমেন্ট মাধ্যম অনুযায়ী</h3>
-          {Object.entries(byPay).sort((a, b) => b[1] - a[1]).map(([k, v]) => <div className="total-line" key={k}><span>{k}</span><b>{money(v, cur)}</b></div>)}
-          {!Object.keys(byPay).length && <div className="empty">বিক্রি নেই</div>}
-          <h3 style={{ marginTop: 18 }}>🗂️ শ্রেণি অনুযায়ী বিক্রি</h3>
-          {Object.entries(byCat).sort((a, b) => b[1] - a[1]).map(([k, v]) => <div className="total-line" key={k}><span>{k}</span><b>{money(v, cur)}</b></div>)}
+        <div className="card report-body">
+          <h3>{reportLabel[report]}</h3>
+          {body}
         </div>
-      </div>
-      <div className="card" style={{ marginTop: 14 }}><h3>🏆 পণ্য অনুযায়ী বিক্রি ও লাভ</h3>
-        <div className="tblwrap"><table><thead><tr><th>পণ্য</th><th className="num">বিক্রি পরিমাণ</th><th className="num">বিক্রির টাকা</th><th className="num">লাভ</th></tr></thead>
-          <tbody>{topList.map(([name, v]) => (
-            <tr key={name}><td><b>{name}</b></td><td className="num">{bn(v.qty)}</td><td className="num">{money(v.rev, cur)}</td><td className="num" style={{ color: "#0b6e3f", fontWeight: 700 }}>{money(v.profit, cur)}</td></tr>
-          ))}</tbody></table></div>
-        {!topList.length && <div className="empty">এই সময়ে বিক্রি নেই</div>}
       </div>
       <div className="grid g3" style={{ marginTop: 14 }}>
-        <div className="card kpi blue"><div className="t">স্টকের মূল্য (কেনা দামে)</div><div className="n">{money(data.products.reduce((a, p) => a + p.stock * p.cost, 0), cur)}</div></div>
-        <div className="card kpi warn"><div className="t">কাস্টমারের কাছে মোট বাকি</div><div className="n">{money(data.customers.reduce((a, c) => a + c.due, 0), cur)}</div></div>
-        <div className="card kpi bad"><div className="t">সাপ্লায়ারকে মোট দেনা</div><div className="n">{money(data.suppliers.reduce((a, s) => a + s.due, 0), cur)}</div></div>
+        <div className="card kpi blue"><div className="t">স্টকের মূল্য (কেনা দামে)</div><div className="n">{money(stockValue, cur)}</div></div>
+        <div className="card kpi warn"><div className="t">কাস্টমারের কাছে মোট বাকি</div><div className="n">{money(custDue, cur)}</div></div>
+        <div className="card kpi bad"><div className="t">সাপ্লায়ারকে মোট দেনা</div><div className="n">{money(supDue, cur)}</div></div>
       </div>
     </div>
   );
 }
+
 
 function Alerts({ data, cur, go }) {
   const expired = data.products.filter((p) => daysTo(p.expiry) < 0);
@@ -1978,9 +2367,9 @@ function CashBook({ data, cur, update, toast }) {
   );
 }
 
-function Returns({ data, cur, update, toast }) {
+function Returns({ data, cur, update, toast, onlyType }) {
   const [edit, setEdit] = useState(null);
-  const returns = data.returns || [];
+  const returns = (data.returns || []).filter((r) => !onlyType || r.type === onlyType);
   const blank = (type) => ({
     id: "", type, date: today(), party: "", customerId: "", supplierId: "",
     items: data.products.length ? [{ pid: data.products[0].id, qty: 1, price: type === "বিক্রি ফেরত" ? data.products[0].price : data.products[0].cost }] : [],
@@ -2040,9 +2429,9 @@ function Returns({ data, cur, update, toast }) {
         <div className="card kpi"><div className="t">মোট ফেরত</div><div className="n">{bn(returns.length)}টি</div></div>
       </div>
       <div className="card">
-        <div className="toolbar"><h3 style={{ margin: 0, flex: "none" }}>↩️ ফেরত (রিটার্ন)</h3><div className="grow" />
-          <button className="btn" onClick={() => data.products.length ? setEdit(blank("বিক্রি ফেরত")) : toast("আগে পণ্য যোগ করুন")}>↩️ বিক্রি ফেরত</button>
-          <button className="btn gold" onClick={() => data.products.length ? setEdit(blank("কেনা ফেরত")) : toast("আগে পণ্য যোগ করুন")}>🚚 কেনা ফেরত</button>
+        <div className="toolbar"><h3 style={{ margin: 0, flex: "none" }}>↩️ {onlyType || "ফেরত (রিটার্ন)"}</h3><div className="grow" />
+          {(!onlyType || onlyType === "বিক্রি ফেরত") && <button className="btn" onClick={() => data.products.length ? setEdit(blank("বিক্রি ফেরত")) : toast("আগে পণ্য যোগ করুন")}>↩️ বিক্রি ফেরত (Credit Note)</button>}
+          {(!onlyType || onlyType === "কেনা ফেরত") && <button className="btn gold" onClick={() => data.products.length ? setEdit(blank("কেনা ফেরত")) : toast("আগে পণ্য যোগ করুন")}>🚚 কেনা ফেরত (Debit Note)</button>}
         </div>
         {returns.length === 0 ? <div className="empty">কোনো ফেরত নেই</div> : returns.map((r) => (
           <div className="pur-card" key={r.id}>
@@ -2118,12 +2507,370 @@ function Returns({ data, cur, update, toast }) {
   );
 }
 
+// ---------- পার্টি (কাস্টমার + সাপ্লায়ার এক জায়গায়) ----------
+function Parties({ data, cur, update, toast, go }) {
+  const [kind, setKind] = useState("কাস্টমার");
+  const [q, setQ] = useState("");
+  const [group, setGroup] = useState("সব");
+  const list = (kind === "কাস্টমার" ? data.customers : data.suppliers)
+    .filter((x) => (group === "সব" || x.group === group) && (x.name.includes(q) || (x.phone || "").includes(q) || (x.trn || "").includes(q)));
+  const groups = ["সব", ...new Set([...splitList(data.settings.partyGroups, []), ...data.customers.map((x) => x.group), ...data.suppliers.map((x) => x.group)].filter(Boolean))];
+  const invite = () => {
+    const text = "আসসালামু আলাইকুম, " + data.settings.shop + " থেকে। অনুগ্রহ করে আপনার নাম, মোবাইল, ঠিকানা" +
+      (data.settings.partyTrn ? ", TRN নম্বর" : "") + (data.settings.partyShipping ? " ও ডেলিভারির ঠিকানা" : "") +
+      " পাঠান, আমরা আমাদের খাতায় যোগ করে নেব। ধন্যবাদ।";
+    if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
+    toast("📋 আমন্ত্রণের লেখা কপি হয়েছে — WhatsApp-এ পাঠান");
+  };
+  return (
+    <div>
+      <div className="grid g4" style={{ marginBottom: 14 }}>
+        <div className="card kpi blue"><div className="t">মোট কাস্টমার</div><div className="n">{bn(data.customers.length)} জন</div></div>
+        <div className="card kpi"><div className="t">মোট সাপ্লায়ার</div><div className="n">{bn(data.suppliers.length)} জন</div></div>
+        <div className="card kpi warn"><div className="t">পাবো (কাস্টমার বাকি)</div><div className="n">{money(data.customers.reduce((a, c) => a + c.due, 0), cur)}</div></div>
+        <div className="card kpi bad"><div className="t">দেবো (সাপ্লায়ার দেনা)</div><div className="n">{money(data.suppliers.reduce((a, c) => a + c.due, 0), cur)}</div></div>
+      </div>
+      <div className="card">
+        <div className="toolbar">
+          <h3 style={{ margin: 0, flex: "none" }}>👥 পার্টি</h3>
+          {["কাস্টমার", "সাপ্লায়ার"].map((k) => <button key={k} className={"tab" + (kind === k ? " on" : "")} onClick={() => setKind(k)}>{k}</button>)}
+          <input className="grow" value={q} onChange={(e) => setQ(e.target.value)} placeholder="🔍 নাম / মোবাইল / TRN খুঁজুন" />
+          {data.settings.partyGrouping && <select style={{ width: 170, flex: "none" }} value={group} onChange={(e) => setGroup(e.target.value)}>{groups.map((g) => <option key={g}>{g}</option>)}</select>}
+          <button className="btn light" onClick={invite}>✉️ পার্টিকে আমন্ত্রণ</button>
+          <button className="btn" onClick={() => go(kind === "কাস্টমার" ? "customers" : "purchase")}>➕ নতুন {kind}</button>
+        </div>
+        <div className="tblwrap"><table>
+          <thead><tr><th>নাম</th><th>মোবাইল</th>{data.settings.partyTrn && <th>TRN</th>}{data.settings.partyGrouping && <th>গ্রুপ</th>}<th>ঠিকানা</th>{kind === "কাস্টমার" && data.settings.loyaltyPoints && <th className="num">লয়ালটি পয়েন্ট</th>}<th className="num">{kind === "কাস্টমার" ? "বাকি পাবো" : "দেনা দেবো"}</th><th></th></tr></thead>
+          <tbody>{list.map((x) => (
+            <tr key={x.id}><td><b>{x.name}</b>{x.email ? <div className="muted">{x.email}</div> : null}</td>
+              <td>{bn(x.phone || "")}</td>
+              {data.settings.partyTrn && <td>{bn(x.trn || "—")}</td>}
+              {data.settings.partyGrouping && <td>{x.group ? <span className="badge b-blue">{x.group}</span> : "—"}</td>}
+              <td>{x.address}{x.shippingAddress && data.settings.partyShipping ? <div className="muted">শিপিং: {x.shippingAddress}</div> : null}
+                {Object.entries(x.extra || {}).map(([k, v]) => v ? <div className="muted" key={k}>{k}: {v}</div> : null)}</td>
+              {kind === "কাস্টমার" && data.settings.loyaltyPoints && <td className="num"><span className="badge b-blue">⭐ {bn(x.points || 0)}</span></td>}
+              <td className="num">{x.due > 0 ? <span className="badge b-amber">{money(x.due, cur)}</span> : <span className="badge b-green">বাকি নেই</span>}</td>
+              <td style={{ whiteSpace: "nowrap" }}>
+                {x.phone && <a className="icon-btn" title="WhatsApp" target="_blank" rel="noreferrer" href={"https://wa.me/" + String(x.phone).replace(/\D/g, "").replace(/^0/, "880")}>💬</a>}
+                <button className="btn sm light" onClick={() => go(kind === "কাস্টমার" ? "customers" : "purchase")}>হিসাব</button>
+              </td></tr>
+          ))}</tbody></table></div>
+        {!list.length && <div className="empty">কোনো {kind} পাওয়া যায়নি</div>}
+        <p className="muted">TRN, গ্রুপিং, শিপিং ঠিকানা, অতিরিক্ত ফিল্ড ও লয়ালটি পয়েন্ট চালু/বন্ধ করতে সেটিংস → পার্টি সেটিংসে যান।</p>
+      </div>
+    </div>
+  );
+}
+
+// ---------- পেমেন্ট-ইন / পেমেন্ট-আউট ----------
+function PaymentsPage({ data, cur, update, toast, kind, go }) {
+  const isIn = kind === "in";
+  const pays = (data.payments || []).filter((p) => isIn ? p.type.includes("আদায়") : p.type.includes("পরিশোধ"));
+  const month = today().slice(0, 7);
+  const total = pays.reduce((a, p) => a + (Number(p.amount) || 0), 0);
+  const monthTotal = pays.filter((p) => String(p.date).startsWith(month)).reduce((a, p) => a + (Number(p.amount) || 0), 0);
+  const dueTotal = isIn ? data.customers.reduce((a, c) => a + c.due, 0) : data.suppliers.reduce((a, c) => a + c.due, 0);
+  return (
+    <div>
+      <div className="grid g3" style={{ marginBottom: 14 }}>
+        <div className="card kpi"><div className="t">{isIn ? "মোট পেমেন্ট-ইন (বাকি আদায়)" : "মোট পেমেন্ট-আউট (সাপ্লায়ার পরিশোধ)"}</div><div className="n">{money(total, cur)}</div></div>
+        <div className="card kpi blue"><div className="t">এই মাসে</div><div className="n">{money(monthTotal, cur)}</div></div>
+        <div className="card kpi warn"><div className="t">{isIn ? "এখনো পাবো" : "এখনো দেবো"}</div><div className="n">{money(dueTotal, cur)}</div></div>
+      </div>
+      <div className="card">
+        <div className="toolbar"><h3 style={{ margin: 0, flex: "none" }}>{isIn ? "💵 পেমেন্ট-ইন" : "💸 পেমেন্ট-আউট"}</h3><div className="grow" />
+          <button className="btn" onClick={() => go(isIn ? "customers" : "purchase")}>{isIn ? "➕ বাকি আদায় করুন" : "➕ সাপ্লায়ারকে পেমেন্ট দিন"}</button></div>
+        <div className="tblwrap"><table><thead><tr><th>তারিখ</th><th>কার {isIn ? "কাছ থেকে" : "কাছে"}</th><th>মাধ্যম</th><th className="num">টাকা</th><th className="num">এরপর বাকি</th><th>নোট</th></tr></thead>
+          <tbody>{pays.map((p) => (
+            <tr key={p.id}><td>{bn(p.date)}</td><td><b>{p.party}</b></td><td>{p.method || "—"}</td>
+              <td className="num"><b>{money(p.amount, cur)}</b></td>
+              <td className="num">{p.dueAfter != null ? money(p.dueAfter, cur) : "—"}</td><td>{p.note}</td></tr>
+          ))}</tbody></table></div>
+        {!pays.length && <div className="empty">এখনো {isIn ? "পেমেন্ট-ইন" : "পেমেন্ট-আউট"} নেই</div>}
+      </div>
+    </div>
+  );
+}
+
+// ---------- বিক্রি অর্ডার / পারচেস অর্ডার ----------
+function Orders({ data, cur, update, toast, type }) {
+  const isSale = type === "বিক্রি অর্ডার";
+  const [edit, setEdit] = useState(null);
+  const [statusF, setStatusF] = useState("সব");
+  const orders = (data.orders || []).filter((o) => o.type === type);
+  const shown = orders.filter((o) => statusF === "সব" || o.status === statusF);
+  const parties = isSale ? data.customers : data.suppliers;
+  const blank = () => ({
+    id: "", type, date: today(), deliveryDate: addDays(today(), 3), partyId: parties[0]?.id || "", party: parties[0]?.name || "",
+    phone: parties[0]?.phone || "", address: parties[0]?.shippingAddress || parties[0]?.address || "",
+    items: data.products.length ? [{ pid: data.products[0].id, qty: 1, price: isSale ? data.products[0].price : data.products[0].cost }] : [],
+    discount: 0, advance: 0, status: "নতুন", note: "",
+  });
+  const editSubtotal = edit ? edit.items.reduce((a, i) => a + (Number(i.qty) || 0) * (Number(i.price) || 0), 0) : 0;
+  const editTotal = Math.max(0, editSubtotal - (Number(edit?.discount) || 0));
+  const save = () => {
+    if (!edit.party.trim()) { toast("কার অর্ডার, নাম দিন"); return; }
+    const items = edit.items.filter((i) => i.pid && Number(i.qty) > 0).map((i) => {
+      const p = data.products.find((x) => x.id === i.pid);
+      return { pid: i.pid, name: p?.name || "", unit: p?.unit || "", qty: Number(i.qty), price: Number(i.price) || 0, cost: p?.cost || 0 };
+    });
+    if (!items.length) { toast("আইটেম যোগ করুন"); return; }
+    const ord = { ...edit, items, discount: Number(edit.discount) || 0, advance: Number(edit.advance) || 0, total: editTotal, no: edit.no || (isSale ? "SO-" : "PO-") + (1000 + (data.orders || []).length + 1) };
+    update((d) => {
+      if (!Array.isArray(d.orders)) d.orders = [];
+      if (ord.id) { const i = d.orders.findIndex((x) => x.id === ord.id); d.orders[i] = ord; }
+      else d.orders.unshift({ ...ord, id: uid("ord") });
+    }, "✅ অর্ডার সেভ হয়েছে");
+    setEdit(null);
+  };
+  const setStatus = (o, status) => update((d) => { const x = d.orders.find((y) => y.id === o.id); if (x) x.status = status; }, "অবস্থা: " + status);
+  const convert = (o) => {
+    if (isSale) {
+      const short = o.items.find((i) => (data.products.find((p) => p.id === i.pid)?.stock || 0) < i.qty);
+      if (short) { toast("⚠️ স্টক কম: " + short.name); return; }
+    }
+    if (!confirm(o.no + " — " + (isSale ? "বিক্রি বিলে" : "পারচেস বিলে") + " বদলে ফেলবেন? স্টক অটো ঠিক হয়ে যাবে।")) return;
+    const paid = Math.min(Number(o.advance) || 0, o.total);
+    const due = o.total - paid;
+    update((d) => {
+      if (isSale) {
+        let cust = d.customers.find((c) => c.id === o.partyId);
+        if (!cust && due > 0) { cust = { id: uid("c"), name: o.party, phone: o.phone || "", address: o.address || "", due: 0, points: 0, trn: "", group: "", shippingAddress: "", email: "", extra: {} }; d.customers.push(cust); }
+        const prevDue = cust ? cust.due || 0 : 0;
+        o.items.forEach((i) => { const p = d.products.find((x) => x.id === i.pid); if (p) p.stock = Math.max(0, p.stock - i.qty); logStock(d, i.pid, i.name, -i.qty, "বিক্রি (অর্ডার)", o.no); });
+        if (cust && due > 0) cust.due += due;
+        d.sales.unshift({ id: uid("inv"), no: nextInvNo(d), date: today(), dueDate: addDays(today(), d.settings.dueDays), dueTerms: d.settings.dueTerms || "", customerId: cust ? cust.id : "", customer: o.party, customerPhone: o.phone || "", customerAddress: o.address || "", customerTrn: cust?.trn || "", shippingAddress: cust?.shippingAddress || "", items: o.items.map((i) => ({ pid: i.pid, name: i.name, qty: i.qty, unit: i.unit, price: i.price, cost: i.cost || 0 })), subtotal: o.items.reduce((a, i) => a + i.qty * i.price, 0), discount: o.discount || 0, vat: 0, total: o.total, paid, due, prevDue, totalDueAfter: prevDue + due, payType: due > 0 ? "ক্রেডিট" : "ক্যাশ", pay: due > 0 && paid === 0 ? "বাকি" : "নগদ" });
+      } else {
+        let sup = d.suppliers.find((c) => c.id === o.partyId);
+        if (!sup) { sup = { id: uid("s"), name: o.party, phone: o.phone || "", address: o.address || "", due: 0, trn: "", group: "", shippingAddress: "", email: "", extra: {} }; d.suppliers.push(sup); }
+        const prevDue = sup.due || 0;
+        o.items.forEach((i) => { const p = d.products.find((x) => x.id === i.pid); if (p) { p.stock += i.qty; if (i.price > 0) p.cost = i.price; } logStock(d, i.pid, i.name, i.qty, "পারচেস (অর্ডার)", o.no); });
+        sup.due = prevDue + due;
+        d.purchases.unshift({ id: uid("pur"), no: "PUR-" + Date.now().toString().slice(-6), date: today(), supplierId: sup.id, supplier: o.party, supplierPhone: o.phone || "", supplierAddress: o.address || "", items: o.items.map((i) => ({ pid: i.pid, name: i.name, unit: i.unit, qty: i.qty, cost: i.price, total: i.qty * i.price })), subtotal: o.items.reduce((a, i) => a + i.qty * i.price, 0), discount: o.discount || 0, total: o.total, paid, due, prevDue, dueAfter: prevDue + due, payType: due > 0 ? "ক্রেডিট" : "ক্যাশ", payMethod: "নগদ", note: "অর্ডার " + o.no });
+      }
+      const x = d.orders.find((y) => y.id === o.id); if (x) x.status = "সম্পন্ন";
+    }, isSale ? "✅ অর্ডার থেকে বিক্রি বিল হয়েছে" : "✅ অর্ডার থেকে পারচেস বিল হয়েছে");
+  };
+  const badge = (st) => st === "সম্পন্ন" ? "b-green" : st === "বাতিল" ? "b-red" : st === "চলমান" ? "b-blue" : "b-amber";
+  return (
+    <div>
+      <div className="grid g4" style={{ marginBottom: 14 }}>
+        <div className="card kpi blue"><div className="t">মোট {type}</div><div className="n">{bn(orders.length)}টি</div></div>
+        <div className="card kpi warn"><div className="t">বাকি অর্ডার</div><div className="n">{bn(orders.filter((o) => o.status === "নতুন" || o.status === "চলমান").length)}টি</div></div>
+        <div className="card kpi"><div className="t">বাকি অর্ডারের টাকা</div><div className="n">{money(orders.filter((o) => o.status === "নতুন" || o.status === "চলমান").reduce((a, o) => a + o.total, 0), cur)}</div></div>
+        <div className="card kpi"><div className="t">সম্পন্ন</div><div className="n">{bn(orders.filter((o) => o.status === "সম্পন্ন").length)}টি</div></div>
+      </div>
+      <div className="card">
+        <div className="toolbar"><h3 style={{ margin: 0, flex: "none" }}>📋 {type}</h3>
+          <select style={{ width: 150, flex: "none" }} value={statusF} onChange={(e) => setStatusF(e.target.value)}>
+            {["সব", "নতুন", "চলমান", "সম্পন্ন", "বাতিল"].map((x) => <option key={x}>{x}</option>)}</select>
+          <div className="grow" />
+          <button className="btn" onClick={() => data.products.length ? setEdit(blank()) : toast("আগে আইটেম যোগ করুন")}>➕ নতুন {type}</button></div>
+        {shown.length === 0 ? <div className="empty">কোনো {type} নেই</div> : shown.map((o) => (
+          <div className="pur-card" key={o.id}>
+            <div className="pur-head">
+              <div><b>📋 {o.party}</b><div className="muted">{bn(o.no)} · অর্ডার {bn(o.date)} · ডেলিভারি {bn(o.deliveryDate)}{o.phone ? " · " + bn(o.phone) : ""}</div></div>
+              <div className="pur-head-money"><span className={"badge " + badge(o.status)}>{o.status}</span>
+                <span>মোট <b>{money(o.total, cur)}</b></span>
+                {o.advance > 0 && <span>অগ্রিম <b>{money(o.advance, cur)}</b></span>}
+                <span>বাকি <b>{money(Math.max(0, o.total - (o.advance || 0)), cur)}</b></span></div>
+            </div>
+            <div className="muted" style={{ marginBottom: 8 }}>{o.items.map((i) => i.name + " × " + bn(i.qty)).join(" · ")}{o.note ? " · " + o.note : ""}</div>
+            <div className="row" style={{ alignItems: "center" }}>
+              {o.status !== "সম্পন্ন" && o.status !== "বাতিল" && <button className="btn sm gold" onClick={() => convert(o)}>{isSale ? "🧾 বিক্রি বিল করুন" : "🚚 পারচেস বিল করুন"}</button>}
+              <select style={{ width: 140, flex: "none" }} value={o.status} onChange={(e) => setStatus(o, e.target.value)}>
+                {["নতুন", "চলমান", "সম্পন্ন", "বাতিল"].map((x) => <option key={x}>{x}</option>)}</select>
+              {o.phone && <a className="btn sm light" style={{ textAlign: "center", textDecoration: "none" }} target="_blank" rel="noreferrer"
+                href={"https://wa.me/" + String(o.phone).replace(/\D/g, "").replace(/^0/, "880") + "?text=" + encodeURIComponent("আসসালামু আলাইকুম " + o.party + ", আপনার অর্ডার " + o.no + " মোট " + money(o.total, cur) + ", ডেলিভারি " + o.deliveryDate + "। ধন্যবাদ — " + data.settings.shop)}>💬 WhatsApp</a>}
+              <button className="icon-btn fix" onClick={() => setEdit({ ...o, items: o.items.map((i) => ({ pid: i.pid, qty: i.qty, price: i.price })) })}>✏️</button>
+              <button className="icon-btn fix" onClick={() => confirm("অর্ডারটি মুছে ফেলবেন?") && update((d) => { d.orders = d.orders.filter((x) => x.id !== o.id); }, "মোছা হয়েছে")}>🗑️</button>
+            </div>
+          </div>
+        ))}
+      </div>
+      {edit && (
+        <Modal title={(edit.id ? "✏️ " : "➕ নতুন ") + type} onClose={() => setEdit(null)} wide>
+          <div className="fgrid">
+            <Field label={isSale ? "কাস্টমার থেকে নিন" : "সাপ্লায়ার থেকে নিন"}>
+              <select value={edit.partyId} onChange={(e) => { const x = parties.find((y) => y.id === e.target.value); setEdit({ ...edit, partyId: e.target.value, party: x ? x.name : edit.party, phone: x ? x.phone : edit.phone, address: x ? (x.shippingAddress || x.address) : edit.address }); }}>
+                <option value="">নতুন / হাতে লিখব</option>{parties.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
+            <Field label="নাম *"><input value={edit.party} onChange={(e) => setEdit({ ...edit, party: e.target.value })} /></Field>
+            <Field label="মোবাইল"><input value={edit.phone} onChange={(e) => setEdit({ ...edit, phone: e.target.value })} /></Field>
+            <Field label="ডেলিভারির ঠিকানা"><input value={edit.address} onChange={(e) => setEdit({ ...edit, address: e.target.value })} /></Field>
+            <Field label="অর্ডারের তারিখ"><input type="date" value={edit.date} onChange={(e) => setEdit({ ...edit, date: e.target.value })} /></Field>
+            <Field label="ডেলিভারির তারিখ"><input type="date" value={edit.deliveryDate} onChange={(e) => setEdit({ ...edit, deliveryDate: e.target.value })} /></Field>
+          </div>
+          <div style={{ marginTop: 14 }}>
+            <div className="pur-row-head"><span style={{ flex: 2 }}>আইটেম</span><span>পরিমাণ</span><span>একক দাম ({cur})</span><span>মোট</span><span className="fix" /></div>
+            {edit.items.map((it, k) => (
+              <div className="row" key={k} style={{ marginBottom: 8 }}>
+                <div style={{ flex: 2 }}><select value={it.pid} onChange={(e) => { const p = data.products.find((x) => x.id === e.target.value); const items = [...edit.items]; items[k] = { ...it, pid: e.target.value, price: p ? (isSale ? p.price : p.cost) : 0 }; setEdit({ ...edit, items }); }}>
+                  {data.products.map((p) => <option key={p.id} value={p.id}>{p.name} (স্টক {bn(p.stock)} {p.unit})</option>)}</select></div>
+                <div><input type="number" min="0" value={it.qty} onChange={(e) => { const items = [...edit.items]; items[k] = { ...it, qty: e.target.value }; setEdit({ ...edit, items }); }} /></div>
+                <div><input type="number" min="0" value={it.price} onChange={(e) => { const items = [...edit.items]; items[k] = { ...it, price: e.target.value }; setEdit({ ...edit, items }); }} /></div>
+                <div className="pur-line-total">{money((Number(it.qty) || 0) * (Number(it.price) || 0), cur)}</div>
+                <button className="icon-btn fix" onClick={() => setEdit({ ...edit, items: edit.items.filter((_, i) => i !== k) })}>🗑️</button>
+              </div>
+            ))}
+            <button className="btn light sm" onClick={() => setEdit({ ...edit, items: [...edit.items, { pid: data.products[0]?.id || "", qty: 1, price: data.products[0]?.price || 0 }] })}>➕ আরেকটি আইটেম</button>
+          </div>
+          <div className="fgrid" style={{ marginTop: 14 }}>
+            <Field label={"ছাড় (" + cur + ")"}><input type="number" value={edit.discount} onChange={(e) => setEdit({ ...edit, discount: e.target.value })} /></Field>
+            <Field label={"অগ্রিম জমা (" + cur + ")"}><input type="number" value={edit.advance} onChange={(e) => setEdit({ ...edit, advance: e.target.value })} /></Field>
+            <Field label="অবস্থা"><select value={edit.status} onChange={(e) => setEdit({ ...edit, status: e.target.value })}>{["নতুন", "চলমান", "সম্পন্ন", "বাতিল"].map((x) => <option key={x}>{x}</option>)}</select></Field>
+            <Field label="নোট"><input value={edit.note} onChange={(e) => setEdit({ ...edit, note: e.target.value })} /></Field>
+          </div>
+          <div className="total-line grand"><span>সর্বমোট</span><span>{money(editTotal, cur)}</span></div>
+          <div className="row" style={{ marginTop: 12 }}><button className="btn" onClick={save}>💾 অর্ডার সেভ</button><button className="btn light" onClick={() => setEdit(null)}>বাতিল</button></div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+// ---------- চেক ----------
+function Cheques({ data, cur, update, toast }) {
+  const [edit, setEdit] = useState(null);
+  const [statusF, setStatusF] = useState("সব");
+  const cheques = data.cheques || [];
+  const shown = cheques.filter((c) => statusF === "সব" || c.status === statusF);
+  const blank = (kind) => ({ id: "", kind, party: "", bank: "", number: "", date: today(), dueDate: addDays(today(), 7), amount: "", status: "অপেক্ষমাণ", accountId: (data.accounts || [])[0]?.id || "", note: "" });
+  const save = () => {
+    if (!edit.party.trim() || !(Number(edit.amount) > 0)) { toast("নাম ও টাকার পরিমাণ দিন"); return; }
+    update((d) => {
+      if (!Array.isArray(d.cheques)) d.cheques = [];
+      const c = { ...edit, amount: Number(edit.amount) };
+      if (c.id) { const i = d.cheques.findIndex((x) => x.id === c.id); d.cheques[i] = c; }
+      else d.cheques.unshift({ ...c, id: uid("chq") });
+    }, "✅ চেক সেভ হয়েছে");
+    setEdit(null);
+  };
+  const setStatus = (c, status) => {
+    update((d) => {
+      const x = d.cheques.find((y) => y.id === c.id); if (!x) return;
+      const was = x.status; x.status = status;
+      if (status === "ক্লিয়ার হয়েছে" && was !== "ক্লিয়ার হয়েছে" && x.accountId) {
+        d.cashEntries.unshift({ id: uid("cash"), date: today(), accountId: x.accountId, kind: x.kind === "পাওয়া চেক" ? "জমা" : "খরচ", cat: "চেক", party: x.party, amount: x.amount, note: "চেক নং " + x.number });
+      }
+    }, status === "ক্লিয়ার হয়েছে" ? "✅ চেক ক্লিয়ার — ক্যাশ খাতায় যোগ হয়েছে" : "অবস্থা: " + status);
+  };
+  const sumKind = (kind, status) => cheques.filter((c) => c.kind === kind && (!status || c.status === status)).reduce((a, c) => a + (Number(c.amount) || 0), 0);
+  const soon = cheques.filter((c) => c.status === "অপেক্ষমাণ" && daysTo(c.dueDate) <= 7);
+  return (
+    <div>
+      <div className="grid g4" style={{ marginBottom: 14 }}>
+        <div className="card kpi"><div className="t">পাওয়া চেক (অপেক্ষমাণ)</div><div className="n">{money(sumKind("পাওয়া চেক", "অপেক্ষমাণ"), cur)}</div></div>
+        <div className="card kpi bad"><div className="t">দেওয়া চেক (অপেক্ষমাণ)</div><div className="n">{money(sumKind("দেওয়া চেক", "অপেক্ষমাণ"), cur)}</div></div>
+        <div className="card kpi blue"><div className="t">ক্লিয়ার হয়েছে মোট</div><div className="n">{money(cheques.filter((c) => c.status === "ক্লিয়ার হয়েছে").reduce((a, c) => a + c.amount, 0), cur)}</div></div>
+        <div className="card kpi warn"><div className="t">৭ দিনের মধ্যে তারিখ</div><div className="n">{bn(soon.length)}টি</div></div>
+      </div>
+      <div className="card">
+        <div className="toolbar"><h3 style={{ margin: 0, flex: "none" }}>🧾 চেকের হিসাব</h3>
+          <select style={{ width: 170, flex: "none" }} value={statusF} onChange={(e) => setStatusF(e.target.value)}>
+            {["সব", "অপেক্ষমাণ", "ক্লিয়ার হয়েছে", "বাউন্স হয়েছে", "বাতিল"].map((x) => <option key={x}>{x}</option>)}</select>
+          <div className="grow" />
+          <button className="btn" onClick={() => setEdit(blank("পাওয়া চেক"))}>➕ পাওয়া চেক</button>
+          <button className="btn gold" onClick={() => setEdit(blank("দেওয়া চেক"))}>➕ দেওয়া চেক</button></div>
+        <div className="tblwrap"><table><thead><tr><th>ধরন</th><th>কার {""}নাম</th><th>ব্যাংক / চেক নং</th><th>তারিখ</th><th>জমার তারিখ</th><th className="num">টাকা</th><th>অবস্থা</th><th></th></tr></thead>
+          <tbody>{shown.map((c) => (
+            <tr key={c.id}><td><span className={"badge " + (c.kind === "পাওয়া চেক" ? "b-green" : "b-red")}>{c.kind}</span></td>
+              <td><b>{c.party}</b>{c.note ? <div className="muted">{c.note}</div> : null}</td>
+              <td>{c.bank}<div className="muted">নং {bn(c.number)}</div></td>
+              <td>{bn(c.date)}</td>
+              <td>{bn(c.dueDate)}{c.status === "অপেক্ষমাণ" && daysTo(c.dueDate) <= 7 ? <div><span className="badge b-amber">{daysTo(c.dueDate) < 0 ? "তারিখ পেরিয়ে গেছে" : bn(daysTo(c.dueDate)) + " দিন বাকি"}</span></div> : null}</td>
+              <td className="num"><b>{money(c.amount, cur)}</b></td>
+              <td><select style={{ width: 150 }} value={c.status} onChange={(e) => setStatus(c, e.target.value)}>
+                {["অপেক্ষমাণ", "ক্লিয়ার হয়েছে", "বাউন্স হয়েছে", "বাতিল"].map((x) => <option key={x}>{x}</option>)}</select></td>
+              <td style={{ whiteSpace: "nowrap" }}>
+                <button className="icon-btn" onClick={() => setEdit({ ...c })}>✏️</button>
+                <button className="icon-btn" onClick={() => confirm("চেকটি মুছে ফেলবেন?") && update((d) => { d.cheques = d.cheques.filter((x) => x.id !== c.id); }, "মোছা হয়েছে")}>🗑️</button>
+              </td></tr>
+          ))}</tbody></table></div>
+        {!shown.length && <div className="empty">কোনো চেক নেই</div>}
+        <p className="muted">চেক “ক্লিয়ার হয়েছে” করলেই টাকাটা বেছে দেওয়া ক্যাশ/ব্যাংক অ্যাকাউন্টে অটো যোগ বা বাদ হয়ে যাবে।</p>
+      </div>
+      {edit && (
+        <Modal title={(edit.id ? "✏️ " : "➕ ") + edit.kind} onClose={() => setEdit(null)}>
+          <div className="fgrid">
+            <Field label="কার নাম *"><input value={edit.party} onChange={(e) => setEdit({ ...edit, party: e.target.value })} placeholder="কাস্টমার / সাপ্লায়ারের নাম" /></Field>
+            <Field label={"টাকা (" + cur + ")"}><input type="number" value={edit.amount} onChange={(e) => setEdit({ ...edit, amount: e.target.value })} /></Field>
+            <Field label="ব্যাংকের নাম"><input value={edit.bank} onChange={(e) => setEdit({ ...edit, bank: e.target.value })} /></Field>
+            <Field label="চেক নম্বর"><input value={edit.number} onChange={(e) => setEdit({ ...edit, number: e.target.value })} /></Field>
+            <Field label="চেকের তারিখ"><input type="date" value={edit.date} onChange={(e) => setEdit({ ...edit, date: e.target.value })} /></Field>
+            <Field label="ব্যাংকে জমার তারিখ"><input type="date" value={edit.dueDate} onChange={(e) => setEdit({ ...edit, dueDate: e.target.value })} /></Field>
+            <Field label="কোন অ্যাকাউন্টে যাবে/থেকে যাবে"><select value={edit.accountId} onChange={(e) => setEdit({ ...edit, accountId: e.target.value })}>
+              {(data.accounts || []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></Field>
+            <Field label="অবস্থা"><select value={edit.status} onChange={(e) => setEdit({ ...edit, status: e.target.value })}>
+              {["অপেক্ষমাণ", "ক্লিয়ার হয়েছে", "বাউন্স হয়েছে", "বাতিল"].map((x) => <option key={x}>{x}</option>)}</select></Field>
+            <Field label="নোট" full><input value={edit.note} onChange={(e) => setEdit({ ...edit, note: e.target.value })} /></Field>
+          </div>
+          <div className="row" style={{ marginTop: 14 }}><button className="btn" onClick={save}>💾 সেভ করুন</button><button className="btn light" onClick={() => setEdit(null)}>বাতিল</button></div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+// ---------- অনলাইন স্টোর (অ্যাডমিন) ----------
+function OnlineStore({ data, cur, update, toast }) {
+  const s = data.settings;
+  const [q, setQ] = useState("");
+  const online = data.products.filter((p) => p.online !== false);
+  const shown = data.products.filter((p) => p.name.includes(q) || p.cat.includes(q));
+  const storeUrl = typeof window !== "undefined" ? window.location.origin + "/store" : "/store";
+  const copyLink = () => { if (navigator.clipboard) navigator.clipboard.writeText(storeUrl).catch(() => {}); toast("🔗 স্টোরের লিংক কপি হয়েছে"); };
+  const shareText = encodeURIComponent("আসসালামু আলাইকুম, " + s.shop + "-এর অনলাইন স্টোর থেকে অর্ডার করুন: " + storeUrl);
+  return (
+    <div>
+      <div className="grid g4" style={{ marginBottom: 14 }}>
+        <div className="card kpi blue"><div className="t">স্টোরের অবস্থা</div><div className="n">{s.storeEnabled ? "✅ চালু" : "⏸️ বন্ধ"}</div></div>
+        <div className="card kpi"><div className="t">অনলাইনে পণ্য</div><div className="n">{bn(online.length)} / {bn(data.products.length)}টি</div></div>
+        <div className="card kpi warn"><div className="t">ডেলিভারি চার্জ</div><div className="n">{money(s.deliveryCharge || 0, cur)}</div></div>
+        <div className="card kpi"><div className="t">ফ্রি ডেলিভারি</div><div className="n">{money(s.freeDeliveryOver || 0, cur)}+</div></div>
+      </div>
+      <div className="card" style={{ marginBottom: 14 }}>
+        <h3>🛍️ আমার অনলাইন স্টোর</h3>
+        <p className="muted">এই লিংকটা কাস্টমারকে পাঠালে তারা লগইন ছাড়াই পণ্য দেখে কার্টে যোগ করে WhatsApp-এ অর্ডার পাঠাতে পারবে। দোকানের হিসাবের তথ্য তারা দেখতে পাবে না, শুধু অনলাইনে রাখা পণ্য দেখাবে।</p>
+        <div className="row" style={{ alignItems: "center" }}>
+          <input readOnly value={storeUrl} onFocus={(e) => e.target.select()} />
+          <button className="btn fix" onClick={copyLink}>🔗 লিংক কপি</button>
+          <a className="btn gold fix" style={{ textAlign: "center", textDecoration: "none" }} target="_blank" rel="noreferrer" href={"https://wa.me/?text=" + shareText}>💬 WhatsApp-এ শেয়ার</a>
+          <a className="btn light fix" style={{ textAlign: "center", textDecoration: "none" }} target="_blank" rel="noreferrer" href="/store">👀 স্টোর দেখুন</a>
+        </div>
+        <div className="row" style={{ marginTop: 14, alignItems: "center" }}>
+          <button className={"btn " + (s.storeEnabled ? "red" : "")} onClick={() => update((d) => { d.settings.storeEnabled = !d.settings.storeEnabled; }, s.storeEnabled ? "⏸️ স্টোর বন্ধ করা হয়েছে" : "✅ স্টোর চালু হয়েছে")}>
+            {s.storeEnabled ? "স্টোর বন্ধ করুন" : "স্টোর চালু করুন"}</button>
+          <span className="muted">স্টোরের বিবরণ, ডেলিভারি চার্জ ও WhatsApp নম্বর সেটিংস → অনলাইন স্টোরে বদলাতে পারবেন।</span>
+        </div>
+      </div>
+      <div className="card">
+        <div className="toolbar"><h3 style={{ margin: 0, flex: "none" }}>📦 কোন পণ্য অনলাইনে থাকবে</h3>
+          <input className="grow" value={q} onChange={(e) => setQ(e.target.value)} placeholder="🔍 পণ্য খুঁজুন" />
+          <button className="btn light" onClick={() => update((d) => { d.products.forEach((p) => { p.online = true; }); }, "✅ সব পণ্য অনলাইনে দেওয়া হয়েছে")}>সব চালু</button>
+          <button className="btn light" onClick={() => update((d) => { d.products.forEach((p) => { p.online = false; }); }, "সব পণ্য অনলাইন থেকে সরানো হয়েছে")}>সব বন্ধ</button></div>
+        <div className="tblwrap"><table><thead><tr><th>পণ্য</th><th>শ্রেণি</th><th className="num">দাম</th><th className="num">স্টক</th><th>অনলাইনে</th></tr></thead>
+          <tbody>{shown.map((p) => (
+            <tr key={p.id}><td><b>{p.name}</b>{p.brand ? <div className="muted">{p.brand}</div> : null}</td><td>{p.cat}</td>
+              <td className="num"><b>{money(p.price, cur)}</b>{p.mrp > p.price ? <div className="muted"><s>{money(p.mrp, cur)}</s></div> : null}</td>
+              <td className="num">{bn(p.stock)} {p.unit}</td>
+              <td><button className={"btn sm " + (p.online !== false ? "" : "light")}
+                onClick={() => update((d) => { const x = d.products.find((y) => y.id === p.id); if (x) x.online = x.online === false; }, p.online !== false ? "অনলাইন থেকে সরানো হয়েছে" : "✅ অনলাইনে দেওয়া হয়েছে")}>
+                {p.online !== false ? "✅ চালু" : "বন্ধ"}</button></td></tr>
+          ))}</tbody></table></div>
+        {!shown.length && <div className="empty">কোনো পণ্য নেই</div>}
+      </div>
+    </div>
+  );
+}
+
 function Settings({ data, update, toast, reload, dbInfo }) {
   const [s, setS] = useState({ ...data.settings });
   const save = () => {
     if (!s.shop.trim()) { toast("দোকানের নাম দিন"); return; }
     update((d) => {
-      d.settings = { ...s, vat: Number(s.vat) || 0, defaultLow: Number(s.defaultLow) || 10, pointsRate: Number(s.pointsRate) || 100 };
+      d.settings = { ...s, vat: Number(s.vat) || 0, defaultLow: Number(s.defaultLow) || 10, pointsRate: Number(s.pointsRate) || 100,
+        invNoStart: Number(s.invNoStart) || 10001, dueDays: Number(s.dueDays) || 0,
+        deliveryCharge: Number(s.deliveryCharge) || 0, minOrder: Number(s.minOrder) || 0, freeDeliveryOver: Number(s.freeDeliveryOver) || 0 };
     }, "✅ সব সেটিংস সেভ হয়েছে");
   };
   const reset = async () => {
@@ -2174,6 +2921,14 @@ function Settings({ data, update, toast, reload, dbInfo }) {
       <input value={s[key] ?? ""} onChange={(e) => setS({ ...s, [key]: e.target.value })} {...props.input} />
     </Field>
   );
+
+  const Toggle = ({ label, k, hint }) => (
+    <div className="setting-row">
+      <div><b>{label}</b>{hint ? <div className="muted">{hint}</div> : null}</div>
+      <button type="button" className={"switch" + (s[k] ? " on" : "")} aria-label={label}
+        onClick={() => setS({ ...s, [k]: !s[k] })}><span /></button>
+    </div>
+  );
   return (
     <div>
       <div className="card" style={{ marginBottom: 14 }}>
@@ -2211,6 +2966,7 @@ function Settings({ data, update, toast, reload, dbInfo }) {
             {F("ঠিকানা", "address", { full: true })}
             {F("ওয়েবসাইট / Facebook", "website")}
             {F("ট্রেড লাইসেন্স / TIN", "license")}
+            {F("TRN নম্বর (Tax Invoice-এ যাবে)", "trn")}
             {F("মুদ্রার চিহ্ন", "currency")}
             {F("ভ্যাট % (POS ও কোটেশনে যোগ হবে)", "vat", { input: { type: "number" } })}
             {F("বিলের নিচের লেখা", "footer", { full: true })}
@@ -2233,6 +2989,65 @@ function Settings({ data, update, toast, reload, dbInfo }) {
                 <textarea rows={2} value={s.expCats ?? ""} onChange={(e) => setS({ ...s, expCats: e.target.value })} /></Field>
             </div>
             <button className="btn" style={{ marginTop: 14, width: "100%", padding: 13 }} onClick={save}>💾 সেভ করুন</button>
+          </div>
+
+          <div className="card" style={{ marginTop: 14 }}><h3>👥 পার্টি সেটিংস (Party)</h3>
+            <Toggle label="TRN নম্বর" k="partyTrn" hint="কাস্টমার/সাপ্লায়ারের TRN রাখা ও ইনভয়েসে দেখানো" />
+            <Toggle label="পার্টি গ্রুপিং" k="partyGrouping" hint="খুচরা, পাইকারি, VIP — গ্রুপ অনুযায়ী ভাগ" />
+            <Toggle label="শিপিং ঠিকানা" k="partyShipping" hint="বিলের ঠিকানা থেকে আলাদা ডেলিভারির ঠিকানা" />
+            <Toggle label="লয়ালটি পয়েন্ট" k="loyaltyPoints" hint="কেনাকাটায় কাস্টমার পয়েন্ট পাবেন" />
+            <div className="fgrid" style={{ marginTop: 12 }}>
+              <Field label="পার্টি গ্রুপের নাম (কমা দিয়ে)" full>
+                <textarea rows={2} value={s.partyGroups ?? ""} onChange={(e) => setS({ ...s, partyGroups: e.target.value })} /></Field>
+              <Field label="পার্টির অতিরিক্ত ফিল্ড (কমা দিয়ে — নিজের মতো)" full>
+                <textarea rows={2} value={s.partyExtraFields ?? ""} onChange={(e) => setS({ ...s, partyExtraFields: e.target.value })}
+                  placeholder="যেমন: জাতীয় পরিচয় নম্বর, জন্মতারিখ, এলাকা" /></Field>
+            </div>
+            <button className="btn" style={{ marginTop: 12, width: "100%", padding: 12 }} onClick={save}>💾 সেভ করুন</button>
+          </div>
+          <div className="card" style={{ marginTop: 14 }}><h3>🧾 ইনভয়েস সেটিংস (Invoice Settings)</h3>
+            <div className="fgrid">
+              <Field label="ইনভয়েসের মুদ্রা (Default Currency)">
+                <select value={s.invCurrency || ""} onChange={(e) => setS({ ...s, invCurrency: e.target.value })}>
+                  <option value="">দোকানের মুদ্রা ({s.currency || "৳"})</option>
+                  <option value="AED">AED (د.إ) — UAE দিরহাম</option>
+                  <option value="৳">৳ — বাংলাদেশি টাকা</option>
+                  <option value="$">$ — ডলার</option>
+                  <option value="SAR">SAR — সৌদি রিয়াল</option>
+                  <option value="QAR">QAR — কাতারি রিয়াল</option>
+                </select></Field>
+              <Field label="পরিশোধের শর্ত (Due Terms)"><input value={s.dueTerms ?? ""} onChange={(e) => setS({ ...s, dueTerms: e.target.value })} placeholder="Due on receipt" /></Field>
+              <Field label="কত দিনে পরিশোধ (Due Days)"><input type="number" value={s.dueDays ?? 0} onChange={(e) => setS({ ...s, dueDays: e.target.value })} /></Field>
+              <Field label="ইনভয়েস নম্বরের শুরু (Prefix)"><input value={s.invNoPrefix ?? "INV-"} onChange={(e) => setS({ ...s, invNoPrefix: e.target.value })} /></Field>
+              <Field label="ইনভয়েস নম্বর শুরু হবে"><input type="number" value={s.invNoStart ?? 10001} onChange={(e) => setS({ ...s, invNoStart: e.target.value })} /></Field>
+            </div>
+            <Toggle label="Tax Invoice হিসেবে ছাপা" k="taxInvoice" hint="উপরে Tax Invoice লেখা ও VAT কলাম থাকবে" />
+            <Toggle label="বাকি দেখানো (Show Balance Due)" k="showBalanceDue" />
+            <Toggle label="‘PAID’ স্ট্যাম্প দেখানো" k="showPaidStamp" hint="পুরো পরিশোধ হলে ইনভয়েসে PAID ছাপ" />
+            <Toggle label="মোট পরিমাণ দেখানো (Total Quantity)" k="showTotalQty" />
+            <Toggle label="পরিমাণ ও একক আলাদা কলামে" k="qtyUnitSeparate" />
+            <Toggle label="ইনভয়েস নম্বর অটো বাড়বে" k="invNoAuto" hint="শেষ নম্বরের পরের নম্বর নিজে নিজে আসবে" />
+            <button className="btn" style={{ marginTop: 12, width: "100%", padding: 12 }} onClick={save}>💾 সেভ করুন</button>
+          </div>
+          <div className="card" style={{ marginTop: 14 }}><h3>📦 আইটেম সেটিংস (নিজের মতো ফিল্ড)</h3>
+            <div className="fgrid">
+              <Field label="আইটেমের অতিরিক্ত ফিল্ড (কমা দিয়ে — নিজের মতো)" full>
+                <textarea rows={2} value={s.itemExtraFields ?? ""} onChange={(e) => setS({ ...s, itemExtraFields: e.target.value })}
+                  placeholder="যেমন: রং, সাইজ, ওয়ারেন্টি, সরবরাহকারীর কোড" /></Field>
+            </div>
+            <p className="muted">এখানে ফিল্ডের নাম লিখলে প্রতিটি আইটেম যোগ/সম্পাদনার সময় সেই ঘরগুলো আসবে। POS-এ “নিজের মতো করে নতুন আইটেম” দিয়েও যেকোনো আইটেম তখনই যোগ করা যায়।</p>
+            <button className="btn" style={{ marginTop: 8, width: "100%", padding: 12 }} onClick={save}>💾 সেভ করুন</button>
+          </div>
+          <div className="card" style={{ marginTop: 14 }}><h3>🛍️ অনলাইন স্টোর সেটিংস</h3>
+            <Toggle label="অনলাইন স্টোর চালু" k="storeEnabled" />
+            <div className="fgrid" style={{ marginTop: 12 }}>
+              <Field label="স্টোরের বিবরণ" full><textarea rows={2} value={s.storeDesc ?? ""} onChange={(e) => setS({ ...s, storeDesc: e.target.value })} /></Field>
+              <Field label="অর্ডারের WhatsApp নম্বর"><input value={s.storeWhatsapp ?? ""} onChange={(e) => setS({ ...s, storeWhatsapp: e.target.value })} placeholder="ফাঁকা রাখলে দোকানের মোবাইল" /></Field>
+              <Field label="ডেলিভারি চার্জ"><input type="number" value={s.deliveryCharge ?? 0} onChange={(e) => setS({ ...s, deliveryCharge: e.target.value })} /></Field>
+              <Field label="সর্বনিম্ন অর্ডার"><input type="number" value={s.minOrder ?? 0} onChange={(e) => setS({ ...s, minOrder: e.target.value })} /></Field>
+              <Field label="কত টাকার উপরে ফ্রি ডেলিভারি"><input type="number" value={s.freeDeliveryOver ?? 0} onChange={(e) => setS({ ...s, freeDeliveryOver: e.target.value })} /></Field>
+            </div>
+            <button className="btn" style={{ marginTop: 12, width: "100%", padding: 12 }} onClick={save}>💾 সেভ করুন</button>
           </div>
           <div className="card" style={{ marginTop: 14 }}><h3>💾 ব্যাকআপ ও তথ্য</h3>
             <div className="total-line"><span>পণ্য</span><b>{bn(data.products.length)}টি</b></div>

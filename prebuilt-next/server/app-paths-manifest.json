@@ -1,6 +1,8 @@
 {
   "/_not-found/page": "app/_not-found/page.js",
   "/page": "app/page.js",
+  "/store/page": "app/store/page.js",
   "/api/data/route": "app/api/data/route.js",
-  "/api/login/route": "app/api/login/route.js"
+  "/api/login/route": "app/api/login/route.js",
+  "/api/store/route": "app/api/store/route.js"
 }
